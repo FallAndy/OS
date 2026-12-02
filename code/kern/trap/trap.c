@@ -7,8 +7,13 @@
 #include <mmu.h>
 #include <riscv.h>
 #include <sbi.h>
+#include <error.h>
+#include <sched.h>
 #include <stdio.h>
+#include <sync.h>
+#include <syscall.h>
 #include <trap.h>
+#include <unistd.h>
 
 #define TICK_NUM 100
 
@@ -44,7 +49,7 @@ void print_trapframe(struct trapframe *tf) {
     print_regs(&tf->gpr);
     cprintf("  status   0x%08x\n", tf->status);
     cprintf("  epc      0x%08x\n", tf->epc);
-    cprintf("  badvaddr 0x%08x\n", tf->badvaddr);
+    cprintf("  tval     0x%08x\n", tf->tval);
     cprintf("  cause    0x%08x\n", tf->cause);
 }
 
@@ -119,6 +124,9 @@ interrupt_handler(struct trapframe *tf) {
     case IRQ_S_TIMER:
         clock_set_next_event();
         ticks++;
+        if (current != NULL) {
+            current->need_resched = 1;
+        }
         if (ticks % TICK_NUM == 0) {
             print_ticks();
 #ifdef SHUTDOWN_AFTER
@@ -162,7 +170,14 @@ interrupt_handler(struct trapframe *tf) {
 
 void
 exception_handler(struct trapframe *tf) {
+    // lab5 function1 2413995: dispatch user ecall through the syscall layer.
     switch (tf->cause) {
+    case CAUSE_USER_ECALL:
+        // ECALL is always a 32-bit RISC-V instruction. Resume at the next
+        // instruction after the system call returns.
+        tf->epc += 4;
+        syscall();
+        break;
     case CAUSE_ILLEGAL_INSTRUCTION:
         cprintf("Illegal instruction at 0x%016lx\n", tf->epc);
         tf->epc += trap_instruction_length(tf->epc);
@@ -173,6 +188,10 @@ exception_handler(struct trapframe *tf) {
         break;
     default:
         print_trapframe(tf);
+        if (current != NULL && !trap_in_kernel(tf)) {
+            do_exit(-E_KILLED);
+        }
+        panic("unhandled exception in kernel.\n");
         break;
     }
 }
@@ -194,6 +213,24 @@ static inline void trap_dispatch(struct trapframe *tf) {
  * trapframe and then uses the iret instruction to return from the exception.
  * */
 void trap(struct trapframe *tf) {
-    // dispatch based on what type of trap occurred
-    trap_dispatch(tf);
+    if (current == NULL) {
+        trap_dispatch(tf);
+    }
+    else {
+        struct trapframe *otf = current->tf;
+        current->tf = tf;
+        bool in_kernel = trap_in_kernel(tf);
+
+        trap_dispatch(tf);
+
+        current->tf = otf;
+        if (!in_kernel) {
+            if (current->flags & PF_EXITING) {
+                do_exit(-E_KILLED);
+            }
+            if (current->need_resched) {
+                schedule();
+            }
+        }
+    }
 }

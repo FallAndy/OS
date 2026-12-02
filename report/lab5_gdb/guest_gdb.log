@@ -1,0 +1,126 @@
+add symbol table from file "/home/fall/oslab/OS/code/obj/__user_exit.out"
+0x0000000000001000 in ?? ()
+Breakpoint 1 at 0x800102: file user/libs/syscall.c, line 19.
+
+Breakpoint 1, 0x0000000000800102 in syscall (num=num@entry=30) at user/libs/syscall.c:19
+19	    asm volatile (
+
+[GUEST] stopped before user ECALL
+pc             0x800102	0x800102 <syscall+46>
+sp             0x7ffffe40	0x7ffffe40
+a0             0x1e	30
+a1             0x49	73
+a2             0x800750	8390480
+a3             0x7fffff98	2147483544
+a4             0x0	0
+a5             0x0	0
+sstatus        Could not fetch register "sstatus"; remote failure reply '14'
+sepc           Could not fetch register "sepc"; remote failure reply '14'
+scause         Could not fetch register "scause"; remote failure reply '14'
+sscratch       Could not fetch register "sscratch"; remote failure reply '14'
+   0x8000f6 <syscall+34>:	ld	a0,8(sp)
+   0x8000f8 <syscall+36>:	ld	a1,40(sp)
+   0x8000fa <syscall+38>:	ld	a2,48(sp)
+   0x8000fc <syscall+40>:	ld	a3,56(sp)
+   0x8000fe <syscall+42>:	ld	a4,64(sp)
+   0x800100 <syscall+44>:	ld	a5,72(sp)
+=> 0x800102 <syscall+46>:	ecall
+   0x800106 <syscall+50>:	sd	a0,28(sp)
+0xffffffffc0200d70 in __alltraps () at kern/trap/trapentry.S:133
+133	    SAVE_ALL
+
+[GUEST] state immediately after executing ECALL
+pc             0xffffffffc0200d70	0xffffffffc0200d70 <__alltraps+4>
+sp             0xffffffffc04a2000	0xffffffffc04a2000
+sstatus        0x8000000000046020	-9223372036854489056
+sepc           0x800102	8388866
+scause         0x8	8
+sscratch       0x7ffffe40	2147483200
+=> 0xffffffffc0200d70 <__alltraps+4>:	bnez	sp,0xffffffffc0200d78 <__alltraps+12>
+   0xffffffffc0200d74 <__alltraps+8>:	csrr	sp,sscratch
+   0xffffffffc0200d78 <__alltraps+12>:	addi	sp,sp,-288
+   0xffffffffc0200d7a <__alltraps+14>:	sd	zero,0(sp)
+   0xffffffffc0200d7c <__alltraps+16>:	sd	ra,8(sp)
+   0xffffffffc0200d7e <__alltraps+18>:	sd	gp,24(sp)
+Breakpoint 2 at 0xffffffffc0200c14: file kern/trap/trap.c, line 174.
+
+Breakpoint 2, exception_handler (tf=0xffffffffc04a1ee0) at kern/trap/trap.c:174
+174	    switch (tf->cause) {
+
+[GUEST] entered exception_handler
+pc             0xffffffffc0200c14	0xffffffffc0200c14 <exception_handler>
+a0             0xffffffffc04a1ee0	-1068884256
+sp             0xffffffffc04a1ec0	0xffffffffc04a1ec0
+sstatus        0x8000000000046020	-9223372036854489056
+sepc           0x800102	8388866
+scause         0x8	8
+sscratch       0x0	0
+$1 = 0x8
+$2 = 0x800102
+$3 = 0x1e
+$4 = 0x49
+Breakpoint 3 at 0xffffffffc0205a0e: file kern/syscall/syscall.c, line 40.
+
+Breakpoint 3, syscall () at kern/syscall/syscall.c:40
+40	    assert(current != NULL && current->tf != NULL);
+
+[GUEST] entered kernel syscall dispatcher
+pc             0xffffffffc0205a0e	0xffffffffc0205a0e <syscall>
+a0             0xffffffffc04a1ee0	-1068884256
+a1             0x8	8
+a2             0x8	8
+a3             0x3	3
+a4             0x800106	8388870
+a5             0x0	0
+sp             0xffffffffc04a1ec0	0xffffffffc04a1ec0
+sstatus        0x8000000000046020	-9223372036854489056
+sepc           0x800102	8388866
+scause         0x8	8
+sscratch       0x0	0
+$5 = 0x800106
+$6 = 0x1e
+$7 = 0x49
+Breakpoint 4 at 0xffffffffc0200e38: file kern/trap/trapentry.S, line 144.
+
+Breakpoint 4, __trapret () at kern/trap/trapentry.S:144
+144	    sret
+
+[GUEST] stopped immediately before SRET
+pc             0xffffffffc0200e38	0xffffffffc0200e38 <__trapret+92>
+sp             0x7ffffe40	0x7ffffe40
+a0             0x0	0
+a1             0x49	73
+a2             0x800750	8390480
+a3             0x7fffff98	2147483544
+a4             0x0	0
+a5             0x0	0
+sstatus        0x8000000000046020	-9223372036854489056
+sepc           0x800106	8388870
+scause         0x8	8
+sscratch       0xffffffffc04a2000	-1068883968
+   0xffffffffc0200e30 <__trapret+84>:	ld	t4,232(sp)
+   0xffffffffc0200e32 <__trapret+86>:	ld	t5,240(sp)
+   0xffffffffc0200e34 <__trapret+88>:	ld	t6,248(sp)
+   0xffffffffc0200e36 <__trapret+90>:	ld	sp,16(sp)
+0x0000000000800106 in syscall (num=0, num@entry=30) at user/libs/syscall.c:19
+19	    asm volatile (
+
+[GUEST] state immediately after SRET
+pc             0x800106	0x800106 <syscall+50>
+sp             0x7ffffe40	0x7ffffe40
+a0             0x0	0
+a1             0x49	73
+a2             0x800750	8390480
+a3             0x7fffff98	2147483544
+a4             0x0	0
+a5             0x0	0
+sstatus        Could not fetch register "sstatus"; remote failure reply '14'
+sepc           Could not fetch register "sepc"; remote failure reply '14'
+scause         Could not fetch register "scause"; remote failure reply '14'
+sscratch       Could not fetch register "sscratch"; remote failure reply '14'
+=> 0x800106 <syscall+50>:	sd	a0,28(sp)
+   0x80010a <syscall+54>:	lw	a0,28(sp)
+   0x80010c <syscall+56>:	addi	sp,sp,144
+   0x80010e <syscall+58>:	ret
+   0x800110 <sys_exit>:	mv	a1,a0
+   0x800112 <sys_exit+2>:	li	a0,1

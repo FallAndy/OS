@@ -17,6 +17,7 @@
 #define NPTEENTRY       512
 #define PTSIZE          (PGSIZE * NPTEENTRY)
 #define PTSHIFT         21
+#define PDSIZE          (PTSIZE * NPDEENTRY)
 
 #define PTXSHIFT        12
 #define PDX0SHIFT       21

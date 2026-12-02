@@ -1,8 +1,20 @@
 #include <riscv.h>
 
+    .altmacro
+    .align 2
     .macro SAVE_ALL
+    LOCAL _restore_kernel_sp
+    LOCAL _save_context
 
-    csrw sscratch, sp
+    # Lab 5 framework: switch from a user stack to the process kernel stack.
+    # For traps already in the kernel, sscratch is zero and the current stack
+    # is restored before the trapframe is allocated.
+    csrrw sp, sscratch, sp
+    bnez sp, _save_context
+
+_restore_kernel_sp:
+    csrr sp, sscratch
+_save_context:
 
     addi sp, sp, -36 * REGBYTES
     # save x registers
@@ -38,13 +50,13 @@
     STORE x30, 30*REGBYTES(sp)
     STORE x31, 31*REGBYTES(sp)
 
-    # get sr, epc, badvaddr, cause
+    # get sr, epc, tval, cause
     # Set sscratch register to 0, so that if a recursive exception
     # occurs, the exception vector knows it came from the kernel
     csrrw s0, sscratch, x0
     csrr s1, sstatus
     csrr s2, sepc
-    csrr s3, sbadaddr
+    csrr s3, 0x143
     csrr s4, scause
 
     STORE s0, 2*REGBYTES(sp)
@@ -57,11 +69,25 @@
     .macro RESTORE_ALL
 
     #lab3 function1 2413995
+    # lab5: user-mode return must later preserve the kernel stack in sscratch.
 
     # Restore the return CSRs before restoring the saved GPR values that
     # temporarily hold them.
     LOAD s1, 32*REGBYTES(sp)
     LOAD s2, 33*REGBYTES(sp)
+
+    # sscratch is zero while the kernel is running. Before returning to user
+    # mode it must instead hold the top of this process's kernel stack, so the
+    # next trap can exchange the user sp for a safe kernel sp. For a kernel
+    # return, keep sscratch zero as expected by SAVE_ALL.
+    andi s0, s1, SSTATUS_SPP
+    bnez s0, 1f
+    addi s0, sp, 36 * REGBYTES
+    csrw sscratch, s0
+    j 2f
+1:
+    csrw sscratch, zero
+2:
     csrw sstatus, s1
     csrw sepc, s2
 

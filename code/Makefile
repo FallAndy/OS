@@ -1,4 +1,4 @@
-PROJ	:= lab4
+PROJ	:= lab5
 EMPTY	:=
 SPACE	:= $(EMPTY) $(EMPTY)
 SLASH	:= /
@@ -38,12 +38,15 @@ CFLAGS	+= -fno-stack-protector -ffunction-sections -fdata-sections
 CFLAGS  += -Wno-error=incompatible-pointer-types
 CFLAGS	+= -g
 
-# PMM=buddy explicitly enables the Lab2 Buddy System implementation.
-PMM ?= best_fit
+# Lab 5 follows the teacher baseline First-Fit manager by default. The Lab 2
+# extensions remain available through explicit PMM selections.
+PMM ?= default
 ifeq ($(PMM),buddy)
 CFLAGS += -DUSE_BUDDY_PMM
-else ifneq ($(PMM),best_fit)
-$(error unsupported PMM '$(PMM)'; use best_fit or buddy)
+else ifeq ($(PMM),best_fit)
+CFLAGS += -DUSE_BEST_FIT_PMM
+else ifneq ($(PMM),default)
+$(error unsupported PMM '$(PMM)'; use default, best_fit or buddy)
 endif
 
 # SLUB_CHALLENGE=1 enables the optional Lab2 object allocator.
@@ -92,6 +95,8 @@ include tools/function.mk
 
 listf_cc = $(call listf,$(1),$(CTYPE))
 
+USER_PREFIX	:= __user_
+
 # for cc
 add_files_cc = $(call add_files,$(1),$(CC),$(CFLAGS) $(3),$(2),$(4))
 add_files_cc2 = $(call add_files,$(1),$(CC),$(CFLAGS2) $(3),$(2),$(4))
@@ -106,6 +111,8 @@ objfile = $(call toobj,$(1))
 asmfile = $(call cgtype,$(call toobj,$(1)),o,asm)
 outfile = $(call cgtype,$(call toobj,$(1)),o,out)
 symfile = $(call cgtype,$(call toobj,$(1)),o,sym)
+filename = $(basename $(notdir $(1)))
+ubinfile = $(call outfile,$(addprefix $(USER_PREFIX),$(call filename,$(1))))
 
 # for match pattern
 match = $(shell echo $(2) | $(AWK) '{for(i=1;i<=NF;i++){if(match("$(1)","^"$$(i)"$$")){exit 1;}}}'; echo $$?)
@@ -122,6 +129,41 @@ LIBDIR	+= libs
 $(call add_files_cc,$(call listf_cc,$(LIBDIR)),libs,)
 
 # -------------------------------------------------------------------
+# user programs
+
+UINCLUDE	+= user/include/ \
+			   user/libs/
+
+USRCDIR		+= user
+ULIBDIR		+= user/libs
+
+UCFLAGS		+= $(addprefix -I,$(UINCLUDE))
+USER_BINS	:=
+
+$(call add_files_cc,$(call listf_cc,$(ULIBDIR)),ulibs,$(UCFLAGS))
+UPROG_SRCS := $(call listf_cc,$(USRCDIR))
+$(call add_files_cc,$(filter-out user/divzero.c,$(UPROG_SRCS)),uprog,$(UCFLAGS))
+# Modern GCC optimizes the C-level 1/0 expression using undefined-behavior
+# assumptions at -O2. Compile only this architecture test without optimization
+# so the intended RISC-V DIV-by-zero result (-1) is actually exercised.
+$(call add_files_cc,user/divzero.c,uprog,$(UCFLAGS) -O0)
+
+UOBJS	:= $(call read_packet,ulibs libs)
+
+define uprog_ld
+__user_bin__ := $$(call ubinfile,$(1))
+USER_BINS += $$(__user_bin__)
+$$(__user_bin__): tools/user.ld
+$$(__user_bin__): $$(UOBJS)
+$$(__user_bin__): $(1) | $$$$(dir $$$$@)
+	$(V)$(LD) $(LDFLAGS) -T tools/user.ld -o $$@ $$(UOBJS) $(1)
+	@$(OBJDUMP) -S $$@ > $$(call cgtype,$$<,o,asm)
+	@$(OBJDUMP) -t $$@ | $(SED) '1,/SYMBOL TABLE/d; s/ .* / /; /^$$$$/d' > $$(call cgtype,$$<,o,sym)
+endef
+
+$(foreach p,$(call read_packet,uprog),$(eval $(call uprog_ld,$(p))))
+
+# -------------------------------------------------------------------
 # kernel
 
 KINCLUDE	+= kern/debug/ \
@@ -129,9 +171,11 @@ KINCLUDE	+= kern/debug/ \
 			   kern/trap/ \
 			   kern/sync/ \
 			   kern/mm/ \
+			   kern/libs/ \
 			   kern/arch/ \
 			   kern/process/ \
-			   kern/schedule/
+			   kern/schedule/ \
+			   kern/syscall/
 
 KSRCDIR		+= kern/init \
 			   kern/libs \
@@ -140,7 +184,8 @@ KSRCDIR		+= kern/init \
 			   kern/trap \
 			   kern/mm \
 			   kern/process \
-			   kern/schedule
+			   kern/schedule \
+			   kern/syscall
 
 KCFLAGS		+= $(addprefix -I,$(KINCLUDE))
 
@@ -156,9 +201,10 @@ kernel = $(call totarget,kernel)
 
 $(kernel): tools/kernel.ld
 
-$(kernel): $(KOBJS)
+$(kernel): $(KOBJS) $(USER_BINS)
 	@echo + ld $@
-	$(V)$(LD) $(LDFLAGS) -T tools/kernel.ld -o $@ $(KOBJS)
+	$(V)$(LD) $(LDFLAGS) -T tools/kernel.ld -o $@ $(KOBJS) \
+		--format=binary $(USER_BINS) --format=default
 	@$(OBJDUMP) -S $@ > $(call asmfile,kernel)
 	@$(OBJDUMP) -t $@ | $(SED) '1,/SYMBOL TABLE/d; s/ .* / /; /^$$/d' > $(call symfile,kernel)
 
@@ -183,6 +229,8 @@ IGNORE_ALLDEPS	= clean \
 				  grade \
 				  touch \
 				  print-.+ \
+				  run-.+ \
+				  build-.+ \
 				  handin
 
 ifeq ($(call match,$(MAKECMDGOALS),$(IGNORE_ALLDEPS)),0)
@@ -225,17 +273,25 @@ test: $(UCOREIMG) $(SWAPIMG) $(SFSIMG)
 spike: $(UCOREIMG) $(SWAPIMG) $(SFSIMG)
 	$(V)$(SPIKE) $(UCOREIMG)
 
+RUN_PREFIX	:= _binary_$(OBJDIR)_$(USER_PREFIX)
+
+run-%: build-%
+	$(V)$(SPIKE) $(UCOREIMG)
+
+build-%: touch
+	$(V)$(MAKE) $(MAKEOPTS) "DEFS+=-DTEST=$* -DTESTSTART=$(RUN_PREFIX)$*_out_start -DTESTSIZE=$(RUN_PREFIX)$*_out_size"
+
 .PHONY: grade touch
 
 GRADE_GDB_IN	:= .gdb.in
 GRADE_QEMU_OUT	:= .qemu.out
 HANDIN			:= proj$(PROJ)-handin.tar.gz
 
-TOUCH_FILES		:= kern/trap/trap.c
+TOUCH_FILES		:= kern/process/proc.c
 
 MAKEOPTS		:= --quiet --no-print-directory
 
-GRADE_TMP	:= /tmp/lab4_grade
+GRADE_TMP	:= /tmp/lab5_grade
 
 grade:
 	$(V)$(MAKE) $(MAKEOPTS) clean

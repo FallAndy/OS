@@ -41,8 +41,12 @@ static void init_pmm_manager(void)
 {
 #ifdef USE_BUDDY_PMM
     pmm_manager = &buddy_pmm_manager;
-#else
+#elif defined(USE_BEST_FIT_PMM)
     pmm_manager = &best_fit_pmm_manager;
+#else
+    /* Lab 5's official baseline and grading output use First-Fit. The
+     * completed Best-Fit and Buddy implementations remain selectable. */
+    pmm_manager = &default_pmm_manager;
 #endif
     cprintf("memory management: %s\n", pmm_manager->name);
     pmm_manager->init();
@@ -326,6 +330,127 @@ static void page_remove_pte(pde_t *pgdir, uintptr_t la, pte_t *ptep)
     }
 }
 
+void
+unmap_range(pde_t *pgdir, uintptr_t start, uintptr_t end)
+{
+    assert(start % PGSIZE == 0 && end % PGSIZE == 0);
+    assert(USER_ACCESS(start, end));
+
+    do {
+        pte_t *ptep = get_pte(pgdir, start, 0);
+        if (ptep == NULL) {
+            start = ROUNDDOWN(start + PTSIZE, PTSIZE);
+            continue;
+        }
+        if (*ptep != 0) {
+            page_remove_pte(pgdir, start, ptep);
+        }
+        start += PGSIZE;
+    } while (start != 0 && start < end);
+}
+
+void
+exit_range(pde_t *pgdir, uintptr_t start, uintptr_t end)
+{
+    assert(start % PGSIZE == 0 && end % PGSIZE == 0);
+    assert(USER_ACCESS(start, end));
+
+    uintptr_t d1start = ROUNDDOWN(start, PDSIZE);
+    while (d1start < end) {
+        size_t l2 = PDX1(d1start);
+        pde_t pde1 = pgdir[l2];
+        if (pde1 & PTE_V) {
+            pde_t *pd0 = page2kva(pde2page(pde1));
+            uintptr_t range_start = (start > d1start) ? start : d1start;
+            uintptr_t range_end = d1start + PDSIZE;
+            if (range_end > end) {
+                range_end = end;
+            }
+
+            uintptr_t d0start = ROUNDDOWN(range_start, PTSIZE);
+            while (d0start < range_end) {
+                size_t l1 = PDX0(d0start);
+                pde_t pde0 = pd0[l1];
+                if (pde0 & PTE_V) {
+                    pte_t *pt = page2kva(pde2page(pde0));
+                    bool empty = 1;
+                    for (size_t i = 0; i < NPTEENTRY; i++) {
+                        if (pt[i] & PTE_V) {
+                            empty = 0;
+                            break;
+                        }
+                    }
+                    if (empty) {
+                        free_page(pde2page(pde0));
+                        pd0[l1] = 0;
+                    }
+                }
+                d0start += PTSIZE;
+            }
+
+            bool empty = 1;
+            for (size_t i = 0; i < NPDEENTRY; i++) {
+                if (pd0[i] & PTE_V) {
+                    empty = 0;
+                    break;
+                }
+            }
+            if (empty) {
+                free_page(pde2page(pde1));
+                pgdir[l2] = 0;
+            }
+        }
+        d1start += PDSIZE;
+    }
+}
+
+// lab5 function3 2413995: copy or share mapped user pages in [start, end).
+int
+copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end,
+           bool share)
+{
+    assert(to != NULL && from != NULL);
+    assert(start % PGSIZE == 0 && end % PGSIZE == 0);
+    assert(USER_ACCESS(start, end));
+
+    for (uintptr_t la = start; la < end; la += PGSIZE) {
+        pte_t *src_ptep = get_pte(from, la, 0);
+        if (src_ptep == NULL || !(*src_ptep & PTE_V)) {
+            continue;
+        }
+
+        /* A valid level-0 entry must be a leaf mapping, not a page-table
+         * pointer.  Preserve the user-visible access permissions; A/D are
+         * established by page_insert(). */
+        if ((*src_ptep & (PTE_R | PTE_W | PTE_X)) == 0) {
+            return -E_INVAL;
+        }
+        uint32_t perm = *src_ptep & (PTE_U | PTE_R | PTE_W | PTE_X);
+        struct Page *src_page = pte2page(*src_ptep);
+
+        if (share) {
+            int ret = page_insert(to, src_page, la, perm);
+            if (ret != 0) {
+                return ret;
+            }
+            continue;
+        }
+
+        struct Page *dst_page = alloc_page();
+        if (dst_page == NULL) {
+            return -E_NO_MEM;
+        }
+        memcpy(page2kva(dst_page), page2kva(src_page), PGSIZE);
+
+        int ret = page_insert(to, dst_page, la, perm);
+        if (ret != 0) {
+            free_page(dst_page);
+            return ret;
+        }
+    }
+    return 0;
+}
+
 int page_insert(pde_t *pgdir, struct Page *page, uintptr_t la, uint32_t perm)
 {
     pte_t *ptep = get_pte(pgdir, la, 1);
@@ -375,6 +500,21 @@ void tlb_invalidate(pde_t *pgdir, uintptr_t la)
     // flush_tlb();
     // The flush_tlb flush the entire TLB, is there any better way?
     asm volatile("sfence.vma %0" : : "r"(la));
+}
+
+struct Page *
+pgdir_alloc_page(pde_t *pgdir, uintptr_t la, uint32_t perm)
+{
+    struct Page *page = alloc_page();
+    if (page != NULL) {
+        if (page_insert(pgdir, page, la, perm) != 0) {
+            free_page(page);
+            return NULL;
+        }
+        page->pra_vaddr = la;
+        assert(page_ref(page) == 1);
+    }
+    return page;
 }
 
 static void check_alloc_page(void)
@@ -542,4 +682,108 @@ static int get_pgtable_items(size_t left, size_t right, size_t start,
         return perm;
     }
     return 0;
+}
+
+struct pgdir_print_state {
+    bool valid;
+    uintptr_t va_start, va_end;
+    uintptr_t pa_start, pa_end;
+    uintptr_t perm;
+};
+
+static void
+print_pgdir_flush(struct pgdir_print_state *state)
+{
+    if (!state->valid) {
+        return;
+    }
+    cprintf("  va 0x%016lx-0x%016lx  pa 0x%016lx-0x%016lx  %s%c\n",
+            state->va_start, state->va_end, state->pa_start, state->pa_end,
+            perm2str((int)state->perm),
+            (state->perm & PTE_X) ? 'x' : '-');
+    state->valid = 0;
+}
+
+static void
+print_pgdir_mapping(struct pgdir_print_state *state, uintptr_t va,
+                    uintptr_t pa, uintptr_t size, uintptr_t perm)
+{
+    if (state->valid && state->va_end == va && state->pa_end == pa &&
+        state->perm == perm) {
+        state->va_end += size;
+        state->pa_end += size;
+        return;
+    }
+    print_pgdir_flush(state);
+    state->valid = 1;
+    state->va_start = va;
+    state->va_end = va + size;
+    state->pa_start = pa;
+    state->pa_end = pa + size;
+    state->perm = perm;
+}
+
+static inline uintptr_t
+sv39_canonical_va(uintptr_t va)
+{
+    const uintptr_t sv39_mask = ((uintptr_t)1 << 39) - 1;
+    if (va & ((uintptr_t)1 << 38)) {
+        va |= ~sv39_mask;
+    }
+    return va;
+}
+
+void
+print_pgdir(void)
+{
+    const uintptr_t satp_ppn_mask = ((uintptr_t)1 << 44) - 1;
+    uintptr_t satp_value = read_csr(satp);
+    pde_t *pgdir = KADDR((satp_value & satp_ppn_mask) << PGSHIFT);
+    struct pgdir_print_state state = {0};
+
+    cprintf("-------------------- BEGIN PAGE TABLE --------------------\n");
+    for (size_t l2 = 0; l2 < NPDEENTRY; l2++) {
+        pte_t pte2 = pgdir[l2];
+        if (!(pte2 & PTE_V)) {
+            continue;
+        }
+        uintptr_t va2 = sv39_canonical_va((uintptr_t)l2 << PDX1SHIFT);
+        if (pte2 & (PTE_R | PTE_W | PTE_X)) {
+            print_pgdir_mapping(&state, va2, PTE_ADDR(pte2), PDSIZE,
+                                pte2 & PTE_USER);
+            continue;
+        }
+
+        pde_t *pd0 = page2kva(pde2page(pte2));
+        for (size_t l1 = 0; l1 < NPDEENTRY; l1++) {
+            pte_t pte1 = pd0[l1];
+            if (!(pte1 & PTE_V)) {
+                continue;
+            }
+            uintptr_t va1 = sv39_canonical_va(
+                ((uintptr_t)l2 << PDX1SHIFT) |
+                ((uintptr_t)l1 << PDX0SHIFT));
+            if (pte1 & (PTE_R | PTE_W | PTE_X)) {
+                print_pgdir_mapping(&state, va1, PTE_ADDR(pte1), PTSIZE,
+                                    pte1 & PTE_USER);
+                continue;
+            }
+
+            pte_t *pt = page2kva(pde2page(pte1));
+            for (size_t l0 = 0; l0 < NPTEENTRY; l0++) {
+                pte_t pte0 = pt[l0];
+                if (!(pte0 & PTE_V)) {
+                    continue;
+                }
+                uintptr_t va0 = sv39_canonical_va(
+                    ((uintptr_t)l2 << PDX1SHIFT) |
+                    ((uintptr_t)l1 << PDX0SHIFT) |
+                    ((uintptr_t)l0 << PTXSHIFT));
+                print_pgdir_mapping(&state, va0, PTE_ADDR(pte0), PGSIZE,
+                                    pte0 & PTE_USER);
+            }
+        }
+    }
+    print_pgdir_flush(&state);
+    cprintf("--------------------- END PAGE TABLE ---------------------\n");
 }

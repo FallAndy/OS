@@ -159,6 +159,7 @@ static void slob_free(void *block, int size)
 {
 	slob_t *cur, *b = (slob_t *)block;
 	unsigned long flags;
+	uintptr_t page_to_free = 0;
 
 	if (!block)
 		return;
@@ -172,7 +173,13 @@ static void slob_free(void *block, int size)
 		if (cur >= cur->next && (b > cur || b < cur->next))
 			break;
 
-	if (b + b->units == cur->next)
+	/* Keep each free extent inside one physical page.  Otherwise two
+	 * adjacent SLOB pages can be coalesced into a cross-page block and can
+	 * never be returned safely to the physical page allocator. */
+	if (cur->next != &arena &&
+	    ROUNDDOWN((uintptr_t)b, PAGE_SIZE) ==
+	        ROUNDDOWN((uintptr_t)cur->next, PAGE_SIZE) &&
+	    b + b->units == cur->next)
 	{
 		b->units += cur->next->units;
 		b->next = cur->next->next;
@@ -180,17 +187,41 @@ static void slob_free(void *block, int size)
 	else
 		b->next = cur->next;
 
-	if (cur + cur->units == b)
+	if (cur != &arena &&
+	    ROUNDDOWN((uintptr_t)cur, PAGE_SIZE) ==
+	        ROUNDDOWN((uintptr_t)b, PAGE_SIZE) &&
+	    cur + cur->units == b)
 	{
 		cur->units += b->units;
 		cur->next = b->next;
+		b = cur;
 	}
 	else
 		cur->next = b;
 
-	slobfree = cur;
+	/* Once all units in an allocator page are free, unlink that page from
+	 * the SLOB list and return it to the underlying PMM. */
+	if (size == 0 && (((uintptr_t)b) & (PAGE_SIZE - 1)) == 0 &&
+	    b->units == SLOB_UNITS(PAGE_SIZE))
+	{
+		slob_t *prev = slobfree;
+		while (prev->next != b)
+		{
+			prev = prev->next;
+			assert(prev != slobfree);
+		}
+		prev->next = b->next;
+		slobfree = prev;
+		page_to_free = (uintptr_t)b;
+	}
+	else
+	{
+		slobfree = cur;
+	}
 
 	spin_unlock_irqrestore(&slob_lock, flags);
+	if (page_to_free != 0)
+		__slob_free_pages(page_to_free, 0);
 }
 
 void slob_init(void)

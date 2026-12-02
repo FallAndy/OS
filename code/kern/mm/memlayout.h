@@ -18,6 +18,22 @@
 #define KSTACKPAGE          2                           // # of pages in kernel stack
 #define KSTACKSIZE          (KSTACKPAGE * PGSIZE)       // sizeof kernel stack
 
+/* Lab 5 user virtual-address layout. */
+#define USERTOP             0x80000000
+#define USTACKTOP           USERTOP
+#define USTACKPAGE          256
+#define USTACKSIZE          (USTACKPAGE * PGSIZE)
+
+#define USERBASE            0x00200000
+#define UTEXT               0x00800000
+#define USTAB               USERBASE
+
+#define USER_ACCESS(start, end) \
+    (USERBASE <= (start) && (start) < (end) && (end) <= USERTOP)
+
+#define KERN_ACCESS(start, end) \
+    (KERNBASE <= (start) && (start) < (end) && (end) <= KERNTOP)
+
 #ifndef __ASSEMBLER__
 
 #include <defs.h>
