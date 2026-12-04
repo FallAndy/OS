@@ -374,7 +374,7 @@ make grade
 Total Score: 130/130
 ```
 
-至此 Lab 5 四个必做模块已经形成可运行闭环。COW Challenge 和双 GDB 调试仍留待后续独立任务。本轮未执行 Git Commit 或 Push。
+至此 Lab 5 四个必做模块已经形成可运行闭环。后续独立任务又完成了 COW Challenge 和双 GDB 调试；必做阶段的本段测试记录保持原样。本轮未执行 Git Commit 或 Push。
 
 ## 7. 整体逻辑、Prompt 设计与操作系统原理
 
@@ -409,7 +409,7 @@ Lab 5 按“进入内核—建立用户进程—复制用户进程—结束并�
 
 ### 7.6 扩展任务状态
 
-指导书中的 COW Challenge 及 Dirty COW 类竞态分析尚未实现。双 GDB 系统调用分支任务已经完成：Guest GDB 真实停在用户 `ecall` 与内核 `sret` 前后，Host GDB 真实命中 QEMU 4.1.1 的 `trans_ecall()`、`riscv_cpu_do_interrupt()`、`trans_sret()` 和 `helper_sret()`；完整记录见 [Lab 5 双 GDB 调试报告](./lab5_gdb_ecall_sret.md)。调试后官方评分仍为 130/130。
+指导书中的 COW Challenge 已在独立 `lab5-cow` 分支完成：普通 fork 共享物理页，原可写映射使用 RSW 位标记 COW，Store Page Fault 按引用计数执行复制或原地升级；内核级 PFN/refcount 测试和用户态 Trap/TLB 测试均通过。Dirty COW 部分采用安全状态模型分析，明确没有在当前 ucore 或宿主机复现真实 CVE。完整记录见 [Lab 5 COW Challenge 报告](./lab5_cow_challenge.md)。双 GDB 系统调用分支任务也已经完成，完整记录见 [Lab 5 双 GDB 调试报告](./lab5_gdb_ecall_sret.md)。两项扩展完成后官方评分仍为 130/130。
 
 ## 8. 分支任务：双 GDB 调试 ecall 与 sret
 
@@ -424,3 +424,20 @@ Lab 5 按“进入内核—建立用户进程—复制用户进程—结束并�
 - [`guest_dual.gdb`](./lab5_gdb/guest_dual.gdb)
 - [`host_gdb.log`](./lab5_gdb/host_gdb.log)
 - [`guest_gdb.log`](./lab5_gdb/guest_gdb.log)
+
+## 9. 扩展任务：Copy on Write Challenge
+
+本次在 `lab5-cow` 分支将普通 fork 的立即页面复制升级为 COW。父子进程初始共享物理页；原本可写的映射清除 `PTE_W` 并设置 `PTE_COW`，任一方首次写入时触发 Store Page Fault。多引用页面分配新页并复制，单引用页面直接原地恢复写权限；原本只读的 ELF 页面永远不会被 COW 处理赋予写权限。
+
+内核专项测试真实观察到 fork 后父子映射 `ppn=804ad`、`ref=2`，并验证拆分、单引用升级、只读拒写和分配失败回滚。用户态 `cowtest` 真实经过活动页表、Store Page Fault、Trap 返回和 TLB 刷新，五组测试全部 PASS。未经修改的官方 `make grade` 仍为：
+
+```text
+Total Score: 130/130
+```
+
+Dirty COW 的 Linux 竞态依赖当前教学内核并不具备的文件私有映射、GUP 强制写、页缓存失效及多执行流竞争机制，因此本实验只运行纯软件不变量模型，未在宿主机执行漏洞利用，也未在内核保留故意漏洞。
+
+详细设计、状态机、测试命令、真实输出、性能分析和用户程序预加载思考题见：
+
+- [Lab 5 COW Challenge 完整报告](./lab5_cow_challenge.md)
+- [COW 安全状态模型](./cow_state_model.py)

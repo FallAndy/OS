@@ -4061,3 +4061,766 @@ make grade
 10. 是否已满足 Lab 5 四个必做模块的整体要求。
 
 不执行 `git commit`，不执行 `git push`。
+
+# Lab 5 · Prompt 8：Copy on Write（COW）Big Challenge
+
+## [PROMPT]
+
+### 一、任务目标
+
+根据 2026 年 riscv64-ucore Lab 5 指导书，完成扩展练习 Copy on Write（COW）。
+
+在已经实现的普通用户进程 `fork()` 基础上，将原来的立即复制物理页面方式升级为按需复制。
+
+最终实现：
+
+1. 父进程 `fork()` 后，父子进程初始共享符合条件的物理页面。
+2. 对原本可写的共享页面，父子双方的页表映射都暂时取消写权限，并标记为 COW。
+3. 任一进程尝试写入时，触发 Store Page Fault。
+4. 内核识别合法 COW Fault，为写入进程建立正确的可写映射。
+5. 其他进程继续看到原有数据，不受本次写入影响。
+6. 正确维护物理页引用计数、页表权限与 TLB 一致性。
+7. 提供测试用例、状态转换设计和 Dirty COW 分析。
+
+### 二、工作环境
+
+- 工作目录：`/home/fall/oslab/OS`
+- 开发分支：`lab5-cow`
+- 稳定基线分支：`lab5`
+- 内核代码目录：`code/`
+- 实验报告目录：`report/`
+
+开始前确认：
+
+- 当前分支为 `lab5-cow`。
+- `lab5` 已保留原有 130/130 的稳定版本。
+- 本次不修改稳定分支。
+- 不修改官方测试及评分脚本。
+
+如果稳定基线尚未提交，或者当前分支不符合预期，停止源码修改并报告，不得冒险直接覆盖已有成果。
+
+### 三、实施顺序
+
+按照以下顺序完成任务：
+
+第一阶段：分析当前用户进程复制、缺页异常和内存管理实现。
+
+第二阶段：设计 COW 的 PTE 标记、引用计数和状态转换。
+
+第三阶段：实现 COW fork 和 COW Page Fault 处理。
+
+第四阶段：编写并运行独立测试。
+
+第五阶段：运行官方全部回归测试。
+
+第六阶段：完成 Dirty COW 的原理分析、安全模拟及设计报告。
+
+每个阶段都应保存真实实现和验证记录。
+
+## [RELY]
+
+所有接口必须从当前实际代码核实，不能照搬其他 ucore 版本或 Linux 内核的实现。
+
+### 一、进程复制
+
+重点检查：
+
+- `code/kern/process/proc.c`
+- `do_fork()`
+- `copy_mm()`
+- `copy_thread()`
+- `struct proc_struct`
+
+以及 `CLONE_VM` 的现有含义。
+
+### 二、虚拟内存
+
+重点检查：
+
+- `code/kern/mm/vmm.c`
+- `code/kern/mm/vmm.h`
+- `dup_mmap()`
+- `do_pgfault()`
+- `mm_struct`
+- `vma_struct`
+
+以及页错误的实际处理路径。
+
+### 三、物理内存与页表
+
+重点检查：
+
+- `code/kern/mm/pmm.c`
+- `code/kern/mm/pmm.h`
+- `code/kern/mm/memlayout.h`
+- `copy_range()`
+- `page_insert()`
+- `page_remove()`
+- `get_pte()`
+- `pte2page()`
+- `page2kva()`
+- `page_ref()`
+- `page_ref_inc()`
+- `page_ref_dec()`
+
+以上函数是否存在以及具体签名，均以实际源码为准。
+
+### 四、RISC-V 异常和页表权限
+
+重点检查：
+
+- `code/kern/trap/trap.c`
+- `code/kern/trap/trapentry.S`
+- `CAUSE_STORE_PAGE_FAULT`
+- `stval`
+- `scause`
+- `sepc`
+- `PTE_R`
+- `PTE_W`
+- `PTE_X`
+- `PTE_U`
+- `PTE_V`
+- `sfence.vma`
+
+RISC-V Sv39 PTE 中的 RSW 位可供 Supervisor 软件使用。
+
+如果需要定义 `PTE_COW`，必须先检查现有位分配，确认不会与其他功能冲突，并说明选择依据。
+
+### 五、用户态内存写入
+
+检查用户程序通过系统调用间接写入用户内存的相关函数，例如：
+
+- `copy_to_user()`
+- 用户地址合法性检查。
+- 内核直接映射访问用户物理页面的路径。
+
+不能只处理用户态 Store Page Fault，而忽略内核代替用户执行写入时可能绕过用户 PTE 写权限的情况。
+
+## [GUARANTEE]
+
+必须完成以下交付：
+
+1. 正确的 COW 页表标记及权限管理。
+2. 支持 COW 的用户进程 `fork()`。
+3. COW Store Page Fault 处理。
+4. 正确的物理页引用计数。
+5. 父子进程数据隔离。
+6. 正确的 TLB 同步。
+7. COW 专项测试程序。
+8. 错误路径和资源释放测试。
+9. 官方 `make grade` 回归测试。
+10. COW 状态转换设计说明。
+11. Dirty COW 原理分析及适用于本实验环境的安全模拟。
+12. 完整实验报告和 Prompt 记录。
+
+不得为获得测试通过而重新退回普通立即复制方案。
+
+## [SPECIFICATION]
+
+### 功能一：COW 状态标记
+
+**Pre-Condition：**
+
+当前页表映射具有合法 Sv39 PTE。
+
+**Post-Condition：**
+
+系统可以可靠地区分：
+
+- 普通可写页面。
+- 原本可写、当前被 COW 保护的只读映射。
+- 原本就是只读的页面。
+
+**Case 1：可写页面进入 COW 状态**
+
+保留必要权限，取消 `PTE_W`，设置 COW 标记。
+
+**Case 2：原本只读页面**
+
+保留只读语义，不得将其错误标记为可通过 COW 获取写权限的页面。
+
+**Requirements：**
+
+不得破坏 Sv39 PTE 的合法编码。
+
+### 功能二：COW fork
+
+**Pre-Condition：**
+
+父进程具有合法用户地址空间。
+
+**Post-Condition：**
+
+父子进程共享初始物理页，并拥有各自独立的 VMA 和页表结构。
+
+**Case 1：普通可写用户页**
+
+父子双方的映射均进入 COW 状态，共享同一物理页，引用计数正确增加。
+
+**Case 2：原本只读用户页**
+
+按原权限语义处理，不得借助 COW 使代码段变为可写。
+
+**Case 3：未映射页面**
+
+继续保持未映射状态，不得无条件分配物理页。
+
+**Case 4：CLONE_VM**
+
+保留原来共享整个地址空间的语义，不得将其错误改造成普通 COW fork。
+
+**Case 5：fork 中途失败**
+
+能够恢复或安全保留父进程合法的访问状态，并回收子进程已分配的资源。
+
+**Requirements：**
+
+重点修改现有 `copy_mm()`、`dup_mmap()` 和 `copy_range()` 的必要路径。
+
+必须在改变父进程页表写权限之后处理相应的 TLB 一致性。
+
+### 功能三：COW Page Fault
+
+**Pre-Condition：**
+
+用户程序尝试写入页面，触发 Store Page Fault。
+
+**Post-Condition：**
+
+合法 COW 写入被正确处理，非法写入继续作为访问错误处理。
+
+**Case 1：COW 页面被多个进程共享**
+
+为当前写入者分配新物理页，复制旧页面内容，建立可写映射，正确减少旧页面引用。
+
+**Case 2：COW 页仅剩一个引用**
+
+在保证引用计数正确的条件下，允许直接恢复可写权限，避免不必要的物理页面复制。
+
+**Case 3：写入原本只读的页面**
+
+不得通过 COW 机制赋予写权限。
+
+**Case 4：缺页地址无效**
+
+保留原有非法访问处理，不得将所有 Store Page Fault 当作 COW。
+
+**Case 5：内存分配失败**
+
+保持页表、物理页引用计数和进程状态一致，不能留下半完成的映射。
+
+**Requirements：**
+
+必要时扩展 `do_pgfault()` 或实际异常处理入口。
+
+正确执行映射更新后的 TLB 同步。
+
+不得在复制成功前提前释放最后一个有效物理页引用。
+
+### 功能四：多进程一致性
+
+**Pre-Condition：**
+
+多个进程可能共享同一 COW 页面。
+
+**Post-Condition：**
+
+所有进程均维持正确的数据隔离和物理页生命周期。
+
+**Case 1：父进程先写**
+
+父进程获得可写私有页；子进程继续看到原始数据。
+
+**Case 2：子进程先写**
+
+子进程获得可写私有页；父进程继续看到原始数据。
+
+**Case 3：连续多次 fork**
+
+引用计数与页面共享关系正确，不发生重复释放。
+
+**Case 4：共享进程退出**
+
+物理页引用计数正确变化；仍在使用页面的其他进程不受影响。
+
+**Requirements：**
+
+在当前工程的并发模型下，明确哪些引用计数和页表更新需要原子性或临界区保护。
+
+### 功能五：独立测试
+
+编写 COW 专项测试。
+
+建议至少覆盖：
+
+1. fork 后共享页的物理页号和引用计数检查。
+2. 子进程首次写入。
+3. 父进程首次写入。
+4. 父子进程交替写入。
+5. 多次 fork 后的写入隔离。
+6. 只读代码段非法写入。
+7. 单引用 COW 页恢复可写。
+8. 子进程退出后的资源回收。
+9. 页面分配失败后的错误处理。
+10. COW 页表权限和 TLB 同步。
+
+测试必须包含能够证明真实采用 COW 的证据：例如 fork 后、首次写入前共享同一物理页，写入后映射分离。
+
+不得只依据用户程序最终打印结果来判断 COW 已成功。
+
+新增测试可以放入 `code/user/` 或适当的独立测试目录，但不得修改原有官方测试源文件。
+
+### 功能六：官方回归
+
+完成 COW 后，执行：
+
+```bash
+cd /home/fall/oslab/OS/code
+
+make clean
+make -j2
+make grade
+```
+
+要求保留原有全部必做功能。
+
+目标是官方测试仍达到：
+
+`130/130`
+
+如出现回归失败，定位具体测试项和对应代码路径，修复真实根因。
+
+不能修改官方测试或评分规则。
+
+### 功能七：Dirty COW 分析与安全模拟
+
+**Pre-Condition：**
+
+已经理解并实现当前教学内核中的 COW。
+
+**Post-Condition：**
+
+能够说明真实 Dirty COW 漏洞的基本成因，以及本实验中的 COW 正确性如何与其相关。
+
+**Requirements：**
+
+1. 阅读老师要求的 Dirty COW 资料及可信的漏洞技术分析。
+2. 说明真实 Linux Dirty COW 的只读私有映射、COW 失效与竞争条件。
+3. 对照当前 ucore 的功能，检查是否具有复现真实漏洞所需要的机制。
+4. 如果缺少相应接口，明确说明无法直接复现原始 CVE-2016-5195。
+5. 可以在隔离的教学测试或纯软件状态模型中构造一个受控的 COW 一致性错误，展示违反只读保护或共享引用约束的后果。
+6. 展示错误状态、对应的不变量违反及修正后的测试结果。
+7. 不在正式稳定内核中保留故意引入的漏洞。
+8. 不在宿主 Linux 系统上运行真实漏洞利用程序。
+
+不得将教学模拟错误直接宣称为成功复现 Linux Dirty COW。
+
+### 功能八：COW 状态机设计
+
+创建清晰的状态转换说明。
+
+至少描述：
+
+- 独占可写。
+- 多方共享且 COW 只读。
+- COW 写入触发缺页异常。
+- 分配私有页并复制。
+- 引用计数变化。
+- 恢复可写映射。
+- 进程退出与物理页面回收。
+- 错误处理状态。
+
+对每次转换说明：
+
+- 触发事件。
+- 状态前置条件。
+- PTE 权限变化。
+- 物理页引用计数变化。
+- 状态不变量。
+
+可采用 Markdown 表格或 Mermaid 状态图。
+
+### 功能九：报告与提示词归档
+
+创建：
+
+`report/lab5_cow_challenge.md`
+
+报告包括：
+
+1. COW 的设计目标和实现思路。
+2. 涉及的关键源码文件及函数。
+3. 页表权限与引用计数设计。
+4. COW fork 的执行过程。
+5. 缺页异常处理过程。
+6. COW 状态机。
+7. 测试用例及真实结果。
+8. 官方回归测试。
+9. Dirty COW 机制与安全模拟。
+10. 实现过程中出现的问题及解决方法。
+11. COW 与普通 fork 的性能和内存占用差异。
+12. 老师关于用户程序预先加载时机、加载方式及其与常用操作系统区别的思考题。
+
+将完整 Prompt 追加到：
+
+`report/prompt.md`
+
+并在：
+
+`report/lab5_report.md`
+
+增加 COW Challenge 总结及独立报告链接。
+
+### 功能十：最终检查
+
+执行：
+
+```bash
+git diff --check
+git status --short
+git diff --stat
+```
+
+最终报告：
+
+- 是否成功实现 COW。
+- 实际修改的源码文件。
+- 页表标记和引用计数设计。
+- COW 测试结果。
+- 官方 `make grade` 分数。
+- Dirty COW 分析及模拟情况。
+- 是否存在未解决问题。
+- 是否保持稳定 `lab5` 分支不变。
+
+不自动执行 Git Commit 或 Push。
+
+# Lab 5 · Prompt 9：COW 最终验收与提交准备
+
+## [PROMPT]
+
+请对已经完成的 Lab 5 COW Big Challenge 进行最终验收，确认代码、测试、报告和 Git 状态符合课程要求。
+
+当前工作目录：
+
+`/home/fall/oslab/OS`
+
+当前开发分支：
+
+`lab5-cow`
+
+稳定分支：
+
+`lab5`，提交 `aba7400`
+
+本阶段主要进行检查和必要的最小修复，不再增加新功能。
+
+不执行 Git Commit 或 Push。
+
+## [RELY]
+
+请检查实际工程中的：
+
+- `code/kern/mm/pmm.c`
+- `code/kern/mm/vmm.c`
+- `code/kern/trap/trap.c`
+- `code/user/cowtest.c`
+- COW 构建配置
+- `report/lab5_cow_challenge.md`
+- `report/lab5_gdb_ecall_sret.md`
+- `report/lab5_report.md`
+- `report/prompt.md`
+
+以及老师 Lab 5 的实验要求和当前 Git 状态。
+
+## [GUARANTEE]
+
+必须确认：
+
+1. `lab5` 稳定分支仍保持 `aba7400`，没有被修改。
+2. COW 实现符合 Sv39 PTE 权限和引用计数要求。
+3. COW 专项测试均通过。
+4. 启用 COW 时，官方评分保持 130/130。
+5. 禁用 COW 时，原有深拷贝实现仍然可用。
+6. 所有官方测试和评分脚本均保持原样。
+7. Dirty COW 分析准确区分教学模拟与真实漏洞。
+8. COW 报告包含状态机、测试结果及必要的实验分析。
+9. 实验报告完整回答用户程序预加载时机及与常用操作系统的区别。
+10. Git 工作区不包含意外生成文件或敏感信息。
+
+## [SPECIFICATION]
+
+### 功能一：COW 代码审查
+
+**Pre-Condition：**
+
+COW 代码已经实现，专项测试曾通过。
+
+**Post-Condition：**
+
+检查以下关键不变量：
+
+- 原本只读的页面不能被 COW 意外升级为可写。
+- 共享页面引用计数与实际映射一致。
+- 页面复制失败不会破坏原有映射。
+- 父子进程写入后数据保持隔离。
+- `CLONE_VM` 语义不变。
+- PTE 修改与 TLB 同步正确。
+- `copy_to_user()` 不会绕过 COW 保护。
+
+记录实际发现的问题，不得仅根据历史测试报告认定全部正确。
+
+### 功能二：双模式回归测试
+
+**Pre-Condition：**
+
+工程支持 `COW_CHALLENGE=0` 和 COW 默认配置。
+
+**Post-Condition：**
+
+两种构建模式分别得到真实验证。
+
+首先测试关闭 COW：
+
+```bash
+cd /home/fall/oslab/OS/code
+make clean
+make COW_CHALLENGE=0 grade
+```
+
+然后恢复并测试启用 COW：
+
+```bash
+make clean
+make grade
+```
+
+确认构建参数实际生效，记录两种模式的测试结果。
+
+随后运行 COW 内核和用户专项测试，保存真实输出。
+
+如果测试失败，应定位和修复代码错误，不允许修改官方测试。
+
+### 功能三：报告完整性
+
+**Pre-Condition：**
+
+相关报告已经存在。
+
+**Post-Condition：**
+
+确认报告包含：
+
+- COW 设计与实现。
+- PTE 权限变化。
+- 页面引用计数。
+- COW 状态转换。
+- 专项测试。
+- 官方评分。
+- Dirty COW 原理及安全模拟。
+- 用户程序预加载思考题。
+- 实际 Bug 及修复记录。
+- 多 Hart 和远程 TLB shootdown 的实现限制。
+
+不得编造测试证据。
+
+### 功能四：Git 检查与最终交付
+
+执行：
+
+```bash
+git status --short
+git diff --check
+git diff --stat
+git log -3 --oneline
+```
+
+重点检查是否存在误加入的构建产物、临时文件或敏感信息。
+
+在 `report/lab5_cow_challenge.md` 中补充最终验收结果。
+
+最终报告：
+
+1. COW 正确性审查结果。
+2. COW 开启和关闭时的测试分数。
+3. 专项测试结果。
+4. 实验报告是否完整。
+5. 实际修复的问题。
+6. Git 工作区状态。
+7. 是否建议将当前代码提交为 Lab 5 COW 完整版本。
+
+不自动 Commit，不自动 Push。
+
+# Lab 5 · Prompt 10：最终版本提交与分支合并
+
+## [PROMPT]
+
+当前 Lab 5 已经全部完成并通过最终验收。
+
+请安全地完成 Lab 5 最终 Git 提交和分支合并，为后续 Lab 6 的开发做好准备。
+
+当前工程：
+
+- 工作目录：`/home/fall/oslab/OS`
+- 当前分支：`lab5-cow`
+- 必做稳定版：`lab5`，提交 `aba7400`
+- COW 测试：10/10 PASS
+- COW 开启与关闭：官方评分均为 130/130
+
+本次只执行版本管理、必要的验证和状态检查，不修改核心功能代码。
+
+**不执行 Git Push，不迁移目录，不提前创建 Lab 6 分支。**
+
+## [RELY]
+
+依赖当前真实 Git 仓库状态：
+
+- `git status`
+- `git diff`
+- `git log`
+- `git branch`
+- `git tag`
+
+以及：
+
+- `code/`：全部实验源码和测试。
+- `report/`：实验报告、双 GDB 日志、COW 设计文档和 Prompt 记录。
+
+必须保留：
+
+- `code/user/cowtest.c`
+- `report/cow_state_model.py`
+- `report/lab5_cow_challenge.md`
+
+同时保留所有已经修改的源码和报告。
+
+## [GUARANTEE]
+
+最终必须满足：
+
+1. COW 成果被完整提交到 `lab5-cow`。
+2. `aba7400` 被保留为明确的必做稳定版检查点。
+3. `lab5` 分支合并 COW 完整成果。
+4. 保留完整 Git 历史，不使用 Squash 或强制覆盖。
+5. 合并后的 `lab5` 官方评分仍为 130/130。
+6. 所有实验代码、报告及调试日志纳入版本控制。
+7. 不提交 `bin/`、`obj/` 等构建产物。
+8. 不修改 Lab 4 归档。
+9. 不自动 Push。
+10. 不创建 Lab 6 分支。
+
+## [SPECIFICATION]
+
+### 功能一：提交前检查
+
+**Pre-Condition：**
+
+当前处于 `lab5-cow`，COW 成果尚未提交。
+
+**Post-Condition：**
+
+确认所有预期文件已包含，且无额外文件。
+
+执行：
+
+```css
+git status --short
+git diff --check
+git add -A -- code report
+git diff --cached --check
+git diff --cached --name-status
+```
+
+检查暂存区，确认包含全部 COW 代码、测试与报告。
+
+将本次 Prompt 追加到 `report/prompt.md` 并一同纳入提交。
+
+### 功能二：创建 COW Commit
+
+**Pre-Condition：**
+
+暂存区内容已确认正确。
+
+**Post-Condition：**
+
+在 `lab5-cow` 创建提交：
+
+```sql
+git commit -m "lab5: implement and verify COW challenge"
+```
+
+记录提交哈希。
+
+不得提交构建产物或无关文件。
+
+### 功能三：保护必做稳定版
+
+**Pre-Condition：**
+
+`lab5` 仍指向 `aba7400`。
+
+**Post-Condition：**
+
+为必做稳定版创建标签：
+
+`lab5-mandatory-130`
+
+必须检查标签是否已存在；如果存在，核对其目标，不得强制覆盖。
+
+### 功能四：合并到 lab5
+
+**Pre-Condition：**
+
+COW Commit 已成功创建，且工作区干净。
+
+**Post-Condition：**
+
+执行：
+
+```css
+git switch lab5
+git merge --ff-only lab5-cow
+```
+
+如果无法 Fast-forward 合并，应停止并说明原因，不得自动执行强制重置、Rebase 或其他危险操作。
+
+### 功能五：最终回归
+
+**Pre-Condition：**
+
+`lab5` 已包含全部 COW 成果。
+
+**Post-Condition：**
+
+在 `code/` 目录重新执行：
+
+```go
+make clean
+make grade
+```
+
+确认最终 `lab5` 分支官方评分为 130/130。
+
+若失败，保留日志并报告，不得通过修改官方测试获得通过。
+
+### 功能六：最终状态检查
+
+执行：
+
+```lua
+git branch -vv
+git log -5 --oneline --decorate
+git status --short
+git tag --list
+```
+
+最终报告：
+
+1. COW 提交哈希。
+2. `lab5` 当前提交哈希。
+3. 必做稳定版标签。
+4. 是否成功合并。
+5. 最终官方评分。
+6. 工作区是否干净。
+7. 是否已具备归档 Lab 5、开始 Lab 6 的条件。
+
+不执行 Git Push，也不切换到 Lab 6。

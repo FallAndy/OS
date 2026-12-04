@@ -425,7 +425,8 @@ copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end,
         if ((*src_ptep & (PTE_R | PTE_W | PTE_X)) == 0) {
             return -E_INVAL;
         }
-        uint32_t perm = *src_ptep & (PTE_U | PTE_R | PTE_W | PTE_X);
+        uint32_t perm =
+            *src_ptep & (PTE_U | PTE_R | PTE_W | PTE_X | PTE_COW);
         struct Page *src_page = pte2page(*src_ptep);
 
         if (share) {
@@ -436,6 +437,34 @@ copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end,
             continue;
         }
 
+#ifdef COW_CHALLENGE
+        /* lab5 COW challenge 2413995: writable leaves become read-only COW
+         * mappings in both address spaces.  A page already marked COW stays
+         * COW across a later fork; genuinely read-only pages remain read-only
+         * and can never acquire write permission through the COW handler. */
+        if ((perm & PTE_W) && (perm & PTE_COW)) {
+            return -E_INVAL;
+        }
+
+        uint32_t child_perm = perm;
+        bool make_cow = (perm & PTE_W) != 0;
+        if (make_cow) {
+            child_perm = (perm & ~PTE_W) | PTE_COW;
+        }
+
+        int ret = page_insert(to, src_page, la, child_perm);
+        if (ret != 0) {
+            return ret;
+        }
+
+        if (make_cow) {
+            /* Change the parent only after the child mapping succeeds.  If a
+             * later page fails, the parent may safely retain a single-owner
+             * COW mapping; its first write promotes it without copying. */
+            *src_ptep = (*src_ptep & ~(PTE_W | PTE_D)) | PTE_COW;
+            tlb_invalidate(from, la);
+        }
+#else
         struct Page *dst_page = alloc_page();
         if (dst_page == NULL) {
             return -E_NO_MEM;
@@ -447,6 +476,7 @@ copy_range(pde_t *to, pde_t *from, uintptr_t start, uintptr_t end,
             free_page(dst_page);
             return ret;
         }
+#endif
     }
     return 0;
 }

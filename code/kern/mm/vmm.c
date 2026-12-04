@@ -60,6 +60,10 @@ void print_mm(char *name, struct mm_struct *mm)
 static void check_vmm(void);
 static void check_vma_struct(void);
 static void check_pgfault(void);
+#ifdef COW_TEST
+static void check_cow(void);
+static bool cow_test_force_alloc_failure;
+#endif
 
 // mm_create -  alloc a mm_struct & initialize it.
 struct mm_struct *
@@ -217,6 +221,90 @@ out:
     return ret;
 }
 
+/* lab5 COW challenge 2413995: make one COW-protected user page writable.
+ * This helper is shared by user Store Page Fault handling and copy_to_user(),
+ * because a supervisor write through a user virtual address must obey the
+ * same COW isolation rule. */
+static int
+cow_resolve_page(struct mm_struct *mm, uintptr_t addr)
+{
+#ifndef COW_CHALLENGE
+    (void)mm;
+    (void)addr;
+    return -E_INVAL;
+#else
+    if (mm == NULL) {
+        return -E_INVAL;
+    }
+
+    struct vma_struct *vma = find_vma(mm, addr);
+    if (vma == NULL || addr < vma->vm_start ||
+        !(vma->vm_flags & VM_WRITE)) {
+        return -E_INVAL;
+    }
+
+    uintptr_t la = ROUNDDOWN(addr, PGSIZE);
+    pte_t *ptep = get_pte(mm->pgdir, la, 0);
+    if (ptep == NULL || !(*ptep & PTE_V) || (*ptep & PTE_W) ||
+        !(*ptep & PTE_COW)) {
+        return -E_INVAL;
+    }
+
+    struct Page *old_page = pte2page(*ptep);
+    bool intr_flag;
+    local_intr_save(intr_flag);
+
+    int refs = page_ref(old_page);
+    if (refs <= 0) {
+        local_intr_restore(intr_flag);
+        return -E_INVAL;
+    }
+
+    if (refs == 1) {
+        /* The last owner no longer needs a copy.  Keep the PPN, restore the
+         * original write permission, and invalidate the stale TLB entry. */
+        *ptep = (*ptep & ~PTE_COW) | PTE_W | PTE_A | PTE_D;
+        tlb_invalidate(mm->pgdir, la);
+        local_intr_restore(intr_flag);
+        return 0;
+    }
+
+    struct Page *new_page = NULL;
+#ifdef COW_TEST
+    if (!cow_test_force_alloc_failure)
+#endif
+    {
+        new_page = alloc_page();
+    }
+    if (new_page == NULL) {
+        local_intr_restore(intr_flag);
+        return -E_NO_MEM;
+    }
+
+    memcpy(page2kva(new_page), page2kva(old_page), PGSIZE);
+    uint32_t perm =
+        (*ptep & (PTE_U | PTE_R | PTE_X)) | PTE_W;
+    int ret = page_insert(mm->pgdir, new_page, la, perm);
+    if (ret != 0) {
+        free_page(new_page);
+        local_intr_restore(intr_flag);
+        return ret;
+    }
+
+    local_intr_restore(intr_flag);
+    return 0;
+#endif
+}
+
+int
+do_pgfault(struct mm_struct *mm, uint32_t error_code, uintptr_t addr)
+{
+    if (error_code != CAUSE_STORE_PAGE_FAULT) {
+        return -E_INVAL;
+    }
+    return cow_resolve_page(mm, addr);
+}
+
 // lab5 function3 2413995: duplicate VMA metadata and mapped page contents.
 int
 dup_mmap(struct mm_struct *to, struct mm_struct *from)
@@ -276,6 +364,28 @@ copy_to_user(struct mm_struct *mm, void *dst, const void *src, size_t len)
     if (!user_mem_check(mm, (uintptr_t)dst, len, 1)) {
         return 0;
     }
+#ifdef COW_CHALLENGE
+    /* Kernel-assisted writes (for example waitpid's status copyout) use the
+     * user virtual mapping directly.  Resolve each COW page first so these
+     * writes preserve exactly the same isolation as a user-mode store. */
+    uintptr_t start = ROUNDDOWN((uintptr_t)dst, PGSIZE);
+    uintptr_t end = ROUNDUP((uintptr_t)dst + len, PGSIZE);
+    for (uintptr_t la = start; la < end; la += PGSIZE) {
+        pte_t *ptep = get_pte(mm->pgdir, la, 0);
+        if (ptep == NULL || !(*ptep & PTE_V)) {
+            return 0;
+        }
+        if (*ptep & PTE_COW) {
+            if (cow_resolve_page(mm, la) != 0) {
+                return 0;
+            }
+            ptep = get_pte(mm->pgdir, la, 0);
+        }
+        if (ptep == NULL || !(*ptep & PTE_W)) {
+            return 0;
+        }
+    }
+#endif
     memcpy(dst, src, len);
     return 1;
 }
@@ -293,9 +403,127 @@ check_vmm(void)
 {
     check_vma_struct();
     // check_pgfault();
+#ifdef COW_TEST
+    check_cow();
+#endif
 
     cprintf("check_vmm() succeeded.\n");
 }
+
+#ifdef COW_TEST
+static int
+cow_test_setup_pgdir(struct mm_struct *mm)
+{
+    struct Page *root = alloc_page();
+    if (root == NULL) {
+        return -E_NO_MEM;
+    }
+    mm->pgdir = page2kva(root);
+    memcpy(mm->pgdir, boot_pgdir_va, PGSIZE);
+    return 0;
+}
+
+static void
+cow_test_destroy_mm(struct mm_struct *mm)
+{
+    exit_mmap(mm);
+    free_page(kva2page(mm->pgdir));
+    mm_destroy(mm);
+}
+
+/* The user test proves that the active TLB and trap path work.  This kernel
+ * check supplies the evidence that cannot be observed from U-mode: identical
+ * PFNs before the first store, exact reference counts, PTE state transitions,
+ * the single-owner fast path, and allocation-failure rollback. */
+static void
+check_cow(void)
+{
+    const uintptr_t rw = 0x00400000;
+    const uintptr_t ro = 0x00402000;
+    const uintptr_t fail = 0x00404000;
+    size_t free_before = nr_free_pages();
+
+    struct mm_struct *parent = mm_create();
+    struct mm_struct *child = mm_create();
+    assert(parent != NULL && child != NULL);
+    assert(cow_test_setup_pgdir(parent) == 0);
+    assert(cow_test_setup_pgdir(child) == 0);
+
+    assert(mm_map(parent, rw, PGSIZE, VM_READ | VM_WRITE, NULL) == 0);
+    assert(mm_map(parent, ro, PGSIZE, VM_READ, NULL) == 0);
+    assert(mm_map(parent, fail, PGSIZE, VM_READ | VM_WRITE, NULL) == 0);
+
+    struct Page *rw_page =
+        pgdir_alloc_page(parent->pgdir, rw, PTE_U | PTE_R | PTE_W);
+    struct Page *ro_page =
+        pgdir_alloc_page(parent->pgdir, ro, PTE_U | PTE_R);
+    struct Page *fail_page =
+        pgdir_alloc_page(parent->pgdir, fail, PTE_U | PTE_R | PTE_W);
+    assert(rw_page != NULL && ro_page != NULL && fail_page != NULL);
+    memset(page2kva(rw_page), 0x5A, PGSIZE);
+    memset(page2kva(ro_page), 0x33, PGSIZE);
+    memset(page2kva(fail_page), 0x7C, PGSIZE);
+
+    assert(dup_mmap(child, parent) == 0);
+
+    pte_t *parent_rw = get_pte(parent->pgdir, rw, 0);
+    pte_t *child_rw = get_pte(child->pgdir, rw, 0);
+    pte_t *parent_ro = get_pte(parent->pgdir, ro, 0);
+    pte_t *child_ro = get_pte(child->pgdir, ro, 0);
+    pte_t *parent_fail = get_pte(parent->pgdir, fail, 0);
+    pte_t *child_fail = get_pte(child->pgdir, fail, 0);
+
+    assert(PTE_ADDR(*parent_rw) == PTE_ADDR(*child_rw));
+    assert((*parent_rw & (PTE_COW | PTE_W)) == PTE_COW);
+    assert((*child_rw & (PTE_COW | PTE_W)) == PTE_COW);
+    assert(page_ref(rw_page) == 2);
+    cprintf("COW kernel test 1 - shared PFN/refcount: PASS "
+            "(ppn=%lx ref=%d)\n", page2ppn(rw_page), page_ref(rw_page));
+
+    assert(PTE_ADDR(*parent_ro) == PTE_ADDR(*child_ro));
+    assert((*parent_ro & (PTE_COW | PTE_W)) == 0);
+    assert((*child_ro & (PTE_COW | PTE_W)) == 0);
+    assert(page_ref(ro_page) == 2);
+    assert(do_pgfault(child, CAUSE_STORE_PAGE_FAULT, ro) == -E_INVAL);
+    cprintf("COW kernel test 2 - read-only protection: PASS\n");
+
+    assert(do_pgfault(child, CAUSE_STORE_PAGE_FAULT, rw) == 0);
+    child_rw = get_pte(child->pgdir, rw, 0);
+    assert(PTE_ADDR(*parent_rw) != PTE_ADDR(*child_rw));
+    assert((*child_rw & PTE_W) && !(*child_rw & PTE_COW));
+    assert(page_ref(rw_page) == 1);
+    struct Page *child_private = pte2page(*child_rw);
+    assert(page_ref(child_private) == 1);
+    assert(((unsigned char *)page2kva(child_private))[0] == 0x5A);
+    ((unsigned char *)page2kva(child_private))[0] = 0xA5;
+    assert(((unsigned char *)page2kva(rw_page))[0] == 0x5A);
+    cprintf("COW kernel test 3 - split and isolation: PASS\n");
+
+    size_t before_promote = nr_free_pages();
+    assert(do_pgfault(parent, CAUSE_STORE_PAGE_FAULT, rw) == 0);
+    parent_rw = get_pte(parent->pgdir, rw, 0);
+    assert(pte2page(*parent_rw) == rw_page);
+    assert((*parent_rw & PTE_W) && !(*parent_rw & PTE_COW));
+    assert(nr_free_pages() == before_promote);
+    cprintf("COW kernel test 4 - single-owner promotion: PASS\n");
+
+    pte_t saved_child_fail = *child_fail;
+    size_t free_before_fail = nr_free_pages();
+    cow_test_force_alloc_failure = 1;
+    assert(do_pgfault(child, CAUSE_STORE_PAGE_FAULT, fail) == -E_NO_MEM);
+    cow_test_force_alloc_failure = 0;
+    assert(*child_fail == saved_child_fail);
+    assert(PTE_ADDR(*parent_fail) == PTE_ADDR(*child_fail));
+    assert(page_ref(fail_page) == 2);
+    assert(nr_free_pages() == free_before_fail);
+    cprintf("COW kernel test 5 - allocation failure rollback: PASS\n");
+
+    cow_test_destroy_mm(child);
+    cow_test_destroy_mm(parent);
+    assert(nr_free_pages() == free_before);
+    cprintf("COW kernel tests: PASS\n");
+}
+#endif
 
 static void
 check_vma_struct(void)

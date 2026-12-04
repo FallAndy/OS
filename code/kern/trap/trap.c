@@ -14,6 +14,7 @@
 #include <syscall.h>
 #include <trap.h>
 #include <unistd.h>
+#include <vmm.h>
 
 #define TICK_NUM 100
 
@@ -178,6 +179,22 @@ exception_handler(struct trapframe *tf) {
         tf->epc += 4;
         syscall();
         break;
+#ifdef COW_CHALLENGE
+    case CAUSE_STORE_PAGE_FAULT:
+        /* lab5 COW challenge 2413995: only a valid, writable VMA whose leaf
+         * PTE carries PTE_COW may be repaired.  The faulting instruction is
+         * deliberately retried, so sepc is not advanced. */
+        if (current != NULL && current->mm != NULL &&
+            do_pgfault(current->mm, CAUSE_STORE_PAGE_FAULT, tf->tval) == 0) {
+            break;
+        }
+        cprintf("invalid store page fault at 0x%016lx\n", tf->tval);
+        if (current != NULL && !trap_in_kernel(tf)) {
+            do_exit(-E_KILLED);
+        }
+        panic("unhandled store page fault in kernel.\n");
+        break;
+#endif
     case CAUSE_ILLEGAL_INSTRUCTION:
         cprintf("Illegal instruction at 0x%016lx\n", tf->epc);
         tf->epc += trap_instruction_length(tf->epc);

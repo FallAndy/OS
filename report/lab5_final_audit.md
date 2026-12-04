@@ -133,7 +133,7 @@ Lab 5 官方评分预期默认 First-Fit，因此 `PMM ?= default`。Best-Fit �
 
 ## 8. 尚未完成的扩展任务
 
-- COW Challenge、COW 状态转换测试及 Dirty COW 类竞态分析尚未实现。
+- 审查当时尚未实现的 COW Challenge 已在后续 `lab5-cow` 分支完成；状态转换、专项测试和 Dirty COW 安全模型见 `lab5_cow_challenge.md`。
 - 指导书“GDB 调试系统调用以及返回”分支任务已在后续 Prompt 7 中完成，独立报告和真实 Host/Guest GDB 日志见 `report/lab5_gdb_ecall_sret.md` 与 `report/lab5_gdb/`。
 - `kallocated()` 的对象级统计仍是官方框架的空实现；不影响官方必做评分，但限制了小对象泄漏诊断能力。
 
@@ -143,4 +143,4 @@ Lab 5 官方评分预期默认 First-Fit，因此 `PMM ?= default`。Best-Fit �
 
 当前代码可以作为 **Lab 5 四个必做模块** 的稳定基准版本：官方原件未修改，干净评分可复现 130/130，四种已有内存管理模式均通过其独立检查和 Lab 5 用户进程回归，核心调用路径未发现明显的权限、引用计数或生命周期错误。
 
-该建议不包含 COW Challenge 或完备的 `kmalloc` 对象泄漏统计；双 GDB 分支任务已经在后续独立报告中完成。正式提交前仍应审查 Git 暂存清单，选择性加入 Lab 5 源码、官方框架文件和报告，不应加入构建产物。
+该审查形成稳定必做基线后，COW Challenge 与双 GDB 分支任务均已在后续独立报告中完成；完备的 `kmalloc` 对象泄漏统计仍不在本实验范围。正式提交前仍应审查 Git 暂存清单，选择性加入 Lab 5 源码、官方框架文件和报告，不应加入构建产物。

@@ -65,6 +65,24 @@ SHUTDOWN_AFTER ?=
 ifneq ($(strip $(SHUTDOWN_AFTER)),)
 CFLAGS += -DSHUTDOWN_AFTER=$(SHUTDOWN_AFTER)
 endif
+
+# Lab 5 COW challenge.  The challenge branch enables COW by default while
+# retaining COW_CHALLENGE=0 as a reproducible eager-copy comparison build.
+COW_CHALLENGE ?= 1
+ifeq ($(COW_CHALLENGE),1)
+CFLAGS += -DCOW_CHALLENGE
+else ifneq ($(COW_CHALLENGE),0)
+$(error unsupported COW_CHALLENGE '$(COW_CHALLENGE)'; use 0 or 1)
+endif
+
+# COW_TEST adds kernel-side PFN/refcount and failure-path checks.  It is kept
+# separate from the production path and is disabled for the official grade.
+COW_TEST ?= 0
+ifeq ($(COW_TEST),1)
+CFLAGS += -DCOW_TEST
+else ifneq ($(COW_TEST),0)
+$(error unsupported COW_TEST '$(COW_TEST)'; use 0 or 1)
+endif
 CFLAGS2 = $(CFLAGS) -D ucore_test
 CTYPE	:= c S
 LD      := $(GCCPREFIX)ld

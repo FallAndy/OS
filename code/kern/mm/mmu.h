@@ -87,6 +87,8 @@
 #define PTE_A     0x040 // Accessed
 #define PTE_D     0x080 // Dirty
 #define PTE_SOFT  0x300 // Reserved for Software
+/* lab5 COW challenge 2413995: RSW bit 8 is owned by supervisor software. */
+#define PTE_COW   0x100 // Originally writable mapping protected for COW
 
 #define PAGE_TABLE_DIR (PTE_V)
 #define READ_ONLY (PTE_R | PTE_V)
