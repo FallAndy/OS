@@ -374,7 +374,7 @@ make grade
 Total Score: 130/130
 ```
 
-至此 Lab 5 四个必做模块已经形成可运行闭环。后续独立任务又完成了 COW Challenge 和双 GDB 调试；必做阶段的本段测试记录保持原样。本轮未执行 Git Commit 或 Push。
+至此 Lab 5 四个必做模块已经形成可运行闭环。后续独立任务又完成了 COW Challenge 和双 GDB 调试；本段保留的是必做阶段的历史测试记录，其中“未执行 Git Commit 或 Push”仅描述当时阶段，不代表最终交付状态。
 
 ## 7. 整体逻辑、Prompt 设计与操作系统原理
 
@@ -405,11 +405,11 @@ Lab 5 按“进入内核—建立用户进程—复制用户进程—结束并�
 
 ### 7.5 原理中重要但本实验尚未覆盖的内容
 
-本实验尚未实现真正的按需分页、页面换入换出、ASID 与细粒度 TLB shootdown、多核进程表并发、信号机制、完整权限模型、文件系统按需装载、写时复制及其并发竞态防护。必做部分也没有实现进程组、会话、孤儿进程通知或可抢占内核；当前调度与同步模型仍是为后续实验提供基础的单核简化实现。
+本实验尚未实现真正的按需分页、页面换入换出、ASID 与细粒度 TLB shootdown、多核进程表并发、信号机制、完整权限模型和文件系统按需装载。COW 已作为扩展完成，但只验证了单 Hart 情况，尚未覆盖 SMP 原子引用计数、远程 TLB shootdown 及真实并发竞态。必做部分也没有实现进程组、会话、孤儿进程通知或可抢占内核；当前调度与同步模型仍是为后续实验提供基础的单核简化实现。
 
 ### 7.6 扩展任务状态
 
-指导书中的 COW Challenge 已在独立 `lab5-cow` 分支完成：普通 fork 共享物理页，原可写映射使用 RSW 位标记 COW，Store Page Fault 按引用计数执行复制或原地升级；内核级 PFN/refcount 测试和用户态 Trap/TLB 测试均通过。Dirty COW 部分采用安全状态模型分析，明确没有在当前 ucore 或宿主机复现真实 CVE。完整记录见 [Lab 5 COW Challenge 报告](./lab5_cow_challenge.md)。双 GDB 系统调用分支任务也已经完成，完整记录见 [Lab 5 双 GDB 调试报告](./lab5_gdb_ecall_sret.md)。两项扩展完成后官方评分仍为 130/130。
+指导书中的 COW Challenge 最初在独立 `lab5-cow` 分支完成，随后已快进合并到最终 `lab5`：普通 fork 共享物理页，原可写映射使用 RSW 位标记 COW，Store Page Fault 按引用计数执行复制或原地升级；内核级 PFN/refcount 测试和用户态 Trap/TLB 测试均通过。Dirty COW 部分采用安全状态模型分析，明确没有在当前 ucore 或宿主机复现真实 CVE。完整记录见 [Lab 5 COW Challenge 报告](./lab5_cow_challenge.md)。双 GDB 系统调用分支任务也已经完成，完整记录见 [Lab 5 双 GDB 调试报告](./lab5_gdb_ecall_sret.md)。两项扩展完成后官方评分仍为 130/130。
 
 ## 8. 分支任务：双 GDB 调试 ecall 与 sret
 
@@ -441,3 +441,28 @@ Dirty COW 的 Linux 竞态依赖当前教学内核并不具备的文件私有映
 
 - [Lab 5 COW Challenge 完整报告](./lab5_cow_challenge.md)
 - [COW 安全状态模型](./cow_state_model.py)
+
+## 10. 最终交付复验（2026-12-09）
+
+最终提交前重新执行了全部要求，而不是沿用历史结论：
+
+```bash
+make clean
+make -j2
+make grade
+
+make clean
+make COW_CHALLENGE=0 grade
+
+make clean
+make COW_CHALLENGE=1 grade
+
+make clean
+make COW_CHALLENGE=1 COW_TEST=1 build-cowtest
+make COW_CHALLENGE=1 COW_TEST=1 qemu
+python3 report/cow_state_model.py
+```
+
+默认模式、关闭 COW 的深拷贝模式和显式开启 COW 的模式最终均由未经修改的官方评分流程得到 `Total Score: 130/130`。COW 专项测试再次得到内核 5/5、用户态 5/5，并输出 `init check memory pass.`；状态模型输出错误模型隔离断言被触发、修正模型三项不变量通过。
+
+本轮还复现了官方 `grade.sh` 的偶发串口采集抖动：关闭 COW 时首轮随机缺失 `yield`，开启 COW 时三轮分别随机缺失 `spin`、`softint`、`faultread`，每次只有该项目整段业务输出缺失，其他项目均通过。脚本对每个以 `-S -gdb tcp::1234` 启动的 QEMU 只固定等待 1 秒，GDB 错误被重定向到 `/dev/null`，随后无条件结束 QEMU；在 WSL 启动较慢时会出现 GDB 尚未成功接管便被终止的竞态。检查时端口 1234 空闲且无残留 QEMU；按原命令重跑后两种模式均完整通过。因此该现象被记录为评分器时序抖动，没有修改官方测试、断言或等待时间，也没有将失败记录伪装为成功。

@@ -117,7 +117,7 @@ Lab 5 官方评分预期默认 First-Fit，因此 `PMM ?= default`。Best-Fit �
 
 - `report/lab5_report.md` 已覆盖四个模块、调用链、真实 Bug、构建、QEMU 和 130/130 结果；本轮补充了整体逻辑、Prompt/Spec 组织、OS 原理对应关系及未覆盖知识点。
 - `report/lab5_framework_integration.md` 保留框架整合、初始失败和后续状态更新。
-- `report/prompt.md` 保留历史内容，并补入此前缺失的 Lab 5 Prompt 1 与本次 Prompt 6；Lab 5 Prompt 1～6 均可查阅。
+- `report/prompt.md` 已清除 Lab 4 Prompt，仅保留并按编号排列 Lab 5 Prompt 1～11；本次最终验收 Prompt 亦完整归档。
 - 指导书要求保留的 `lab5` 注释仍在；已完成位置的 `YOUR CODE` 已替换为确认学号 `2413995`。最终扫描未发现 Lab 5 必做位置遗留 `YOUR CODE`。
 - `.gitignore` 排除 `/code/bin/` 和 `/code/obj/`，构建产物未出现在 Git 状态中。
 - 当前 `tools/grade.sh`、`tools/inject.py`、`tools/test_lab5.c/.h` 虽相对 Lab 4 分支显示为新增或修改，但与老师 Lab 5 原始框架完全一致，属于 Lab 5 必需交付文件，不是篡改。
@@ -131,16 +131,27 @@ Lab 5 官方评分预期默认 First-Fit，因此 `PMM ?= default`。Best-Fit �
 3. 在 `report/lab5_report.md` 补充指导书要求的整体逻辑、Prompt/Spec 设计、OS 原理联系与差异、未覆盖知识点。
 4. 新建本审查文件。
 
-## 8. 尚未完成的扩展任务
+## 8. 扩展任务最终状态
 
 - 审查当时尚未实现的 COW Challenge 已在后续 `lab5-cow` 分支完成；状态转换、专项测试和 Dirty COW 安全模型见 `lab5_cow_challenge.md`。
 - 指导书“GDB 调试系统调用以及返回”分支任务已在后续 Prompt 7 中完成，独立报告和真实 Host/Guest GDB 日志见 `report/lab5_gdb_ecall_sret.md` 与 `report/lab5_gdb/`。
 - `kallocated()` 的对象级统计仍是官方框架的空实现；不影响官方必做评分，但限制了小对象泄漏诊断能力。
 
-这些事项不能被 130/130 必做评分替代，也未在本审查中宣称完成。
+这些扩展不能被 130/130 必做评分替代；它们已经分别通过独立测试和日志证据完成。
 
 ## 9. 稳定基准建议
 
 当前代码可以作为 **Lab 5 四个必做模块** 的稳定基准版本：官方原件未修改，干净评分可复现 130/130，四种已有内存管理模式均通过其独立检查和 Lab 5 用户进程回归，核心调用路径未发现明显的权限、引用计数或生命周期错误。
 
-该审查形成稳定必做基线后，COW Challenge 与双 GDB 分支任务均已在后续独立报告中完成；完备的 `kmalloc` 对象泄漏统计仍不在本实验范围。正式提交前仍应审查 Git 暂存清单，选择性加入 Lab 5 源码、官方框架文件和报告，不应加入构建产物。
+该审查形成稳定必做基线后，COW Challenge 与双 GDB 分支任务均已在后续独立报告中完成；完备的 `kmalloc` 对象泄漏统计仍不在本实验范围。最终提交仅选择 Lab 5 源码、官方框架文件、GDB 证据和报告，不包含构建产物。
+
+## 10. 最终交付复验（2026-12-09）
+
+- 必做稳定标签 `lab5-mandatory-130` 存在并指向 `aba74006fd64835a26b2db30a1768ae61452ac5b`。
+- 干净默认构建和官方评分：`130/130`。
+- `COW_CHALLENGE=0` 深拷贝评分：首次受评分器串口采集竞态影响为 `123/130`，未修改脚本重跑后为 `130/130`。
+- `COW_CHALLENGE=1` 评分：多次重跑曾随机漏采不同单项，最终原始流程完整得到 `130/130`；随机性和脚本固定 1 秒 GDB 等待相符，不是固定功能错误。
+- COW 专项：内核 5/5、用户态 5/5，内存检查通过。
+- Dirty COW：仅运行安全状态模型，错误模型被断言捕获，修正模型三项不变量通过；没有执行真实漏洞利用。
+- 官方 `grade.sh`、`inject.py` 和 Lab 5 测试源码相对必做基线无差异。
+- Lab 3/Lab 4 专用验证日志、脚本和图片已从本分支清理，Lab 2～4 的运行基础源码完整保留。

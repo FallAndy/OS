@@ -208,7 +208,7 @@ Fixed model: isolation, refcount, and read-only invariants PASS
 
 COW fork、Store Page Fault、单引用优化、只读保护、内核 copyout、引用计数、TLB 同步、失败回滚和退出回收均已实现并通过专项测试；官方回归保持 130/130。没有阻塞提交的已知功能错误。
 
-当前限制是仅验证单 Hart 模型，尚未实现 SMP 原子引用计数与远程 TLB shootdown；分配失败采用安全注入而非真实耗尽；Dirty COW 部分是状态模型而非 CVE 复现。本轮未 Commit、未 Push，稳定 `lab5` 分支仍停留在 `aba7400`，全部 COW 修改仅位于 `lab5-cow` 工作区。
+当前限制是仅验证单 Hart 模型，尚未实现 SMP 原子引用计数与远程 TLB shootdown；分配失败采用安全注入而非真实耗尽；Dirty COW 部分是状态模型而非 CVE 复现。这里原先记录的“COW 仅位于 `lab5-cow`、尚未 Commit/Push”是开发阶段状态；后续已提交并快进合并到最终 `lab5`，必做基线仍由 `lab5-mandatory-130` 标签保留。
 
 ## 14. 最终验收（2026-12-02）
 
@@ -281,6 +281,12 @@ init check memory pass.
 
 报告已覆盖设计、PTE 权限、引用计数、状态机、失败路径、专项测试、双模式评分、Dirty COW 安全模型、用户程序预加载思考题，以及单 Hart/远程 TLB shootdown 限制。双 GDB 记录仍保存在 `lab5_gdb_ecall_sret.md`。
 
-最终验收时 `lab5`、`lab5-cow` 和当前 `HEAD` 均指向基线提交 `aba7400`；COW 变更只存在于 `lab5-cow` 工作区。Git 状态只包含本实验源码与报告，没有 `bin/`、`obj/`、临时日志、凭据或其他敏感文件。`git diff --check` 通过。
+本节记录的是 2026-12-02 提交前状态；当时 COW 变更尚在工作区。后续 COW 已提交为 `08e82e8` 并快进合并到 `lab5`，`aba7400` 继续作为 `lab5-mandatory-130` 必做稳定标签保留。构建产物仍由 `.gitignore` 排除。
 
-结论：建议将当前工作区作为 Lab 5 COW 完整版本进行后续选择性暂存和提交。本轮未执行 Commit 或 Push。
+结论：COW 工作区已通过选择性暂存、提交和合并，不再属于“尚未提交”的状态。
+
+## 15. 最终交付复验（2026-12-09）
+
+最终交付前再次执行关闭 COW 与开启 COW 的原始官方评分，两种模式最终均为 `130/130`。开启 COW 后重新构建并运行专项内核，内核 5 项和用户态 5 项全部 PASS，随后输出 `init check memory pass.`。`cow_state_model.py` 再次检测到错误模型的共享页隔离破坏，并确认修正模型的 isolation、refcount 和 read-only 不变量全部通过。
+
+官方评分曾因固定 1 秒的 QEMU/GDB 启动等待随机漏采单个测试输出；不同重试分别落在不同测试，且重跑均通过。该环境抖动没有通过修改 `grade.sh`、`inject.py` 或测试断言规避，最终分数来自未修改的官方流程。

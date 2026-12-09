@@ -97,3 +97,7 @@ make -j2
 框架整合完成后，已继续实现用户态系统调用模块：`exception_handler()`、`syscall()` 以及九个 `sys_*` 包装函数均已完成并通过单独编译。框架中原先缺失的 `print_pgdir()` 也已补齐。当前完整链接只剩 `do_wait()`、`do_execve()`、`do_yield()` 和 `do_kill()` 四个后续模块符号未定义；详细过程见 `report/lab5_report.md`。
 
 模块二完成后，`do_wait()`、`do_execve()`、ELF 装载、首次用户 Trap 返回路径均已实现。当前最终链接只剩模块四的 `do_yield()` 和 `do_kill()`，首次进入用户态尚未进行真实 QEMU 验证。
+
+## 8. 最终状态说明（2026-12-09）
+
+第 4～7 节保留框架整合当时的真实阶段记录，其中“尚未实现”和“未提交”不再代表最终工程状态。后续四个必做模块、双 GDB 分支任务和 COW Challenge 均已完成；默认、`COW_CHALLENGE=0` 与 `COW_CHALLENGE=1` 的官方评分最终均为 `130/130`，COW 内核与用户态专项测试均为 5/5 PASS。最终实现和问题修复见 `lab5_report.md`，COW 与 GDB 证据分别见 `lab5_cow_challenge.md` 和 `lab5_gdb_ecall_sret.md`。

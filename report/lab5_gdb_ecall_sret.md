@@ -324,6 +324,7 @@ TCG 把 Guest RISC-V 基本块翻译成宿主 x86-64 代码并缓存为 Translat
 3. **U-mode 无法直接读取 S-mode CSR。** Guest GDB 返回 `remote failure reply '14'`。本报告保留该失败，使用 Host GDB 的 `env->priv=0` 和进入 S-mode 后的 Guest CSR 读数补齐证据，没有伪造用户态 CSR 值。
 4. **首轮 Host 日志重复。** 用户字符输出反复执行同一 `SYS_putc` 地址，导致条件仍满足。断点脚本加入一次性 convenience variables 后重跑，最终原始 Host 日志只有一次关键记录。
 5. **调试清理。** Guest GDB 完成后显式终止本次 QEMU 和 Host GDB；最终确认没有相关进程，1234 端口未占用。
+6. **优化变量与作用域。** QEMU 以优化选项构建，Host 日志中的 `trans_ecall()` 参数 `a`、翻译循环中的 `cpu` 以及部分调用者参数真实显示为 `<optimized out>`；单步越过语句后，局部变量还会因离开词法作用域而不可见。这不是 Guest 状态丢失，不能据此编造变量值。调试时优先在变量仍有效的源码行停下；若局部 `env` 被优化或超出作用域，则从仍可见的 `CPUState *cs` 获取 `RISCVCPU`，再读取其 `env`，等价的 GDB 表达式为 `((RISCVCPU *)cs)->env.pc`、`((RISCVCPU *)cs)->env.priv` 等。该方法只用于恢复可观测入口，报告中的具体数值仍以原始 Host/Guest 日志实际打印内容为准。
 
 AI 协作主要用于核对当前版本真实符号、生成可复现断点脚本、识别重复日志原因和整理证据。所有寄存器值、调用栈和断点命中均来自本次实际 GDB 日志。
 
