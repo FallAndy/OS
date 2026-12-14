@@ -148,7 +148,116 @@ Supervisor Timer Interrupt
 
 ## 4. 功能模块二：Round Robin
 
-待实现 `RR_init()`、`RR_enqueue()`、`RR_dequeue()`、`RR_pick_next()`、`RR_proc_tick()` 和 `default_sched_class`。后续将记录链表不变量、时间片边界、QEMU 调度现象、官方评分以及 RR 优缺点。
+### 4.1 实现原理与调度类注册
+
+RR 使用 `run_queue.run_list` 作为 FIFO 运行队列。`default_sched_class` 的名称为 `RR_scheduler`，并把通用调度框架的五项操作分别绑定到 `RR_init()`、`RR_enqueue()`、`RR_dequeue()`、`RR_pick_next()` 和 `RR_proc_tick()`。`sched.c` 因此不需要包含任何 RR 专用分支。
+
+`RR_init()` 初始化链表头并把 `proc_num` 清零。正常启动时 `sched_init()` 已经设置 `max_time_slice`；为兼容官方单元测试直接对清零后的模拟队列调用 `init()` 的方式，若该值不大于零则恢复为 `MAX_TIME_SLICE`，已有合法配置不会被覆盖。
+
+### 4.2 入队、出队与数据结构不变量
+
+`RR_enqueue()` 通过 `list_add_before(&rq->run_list, &proc->run_link)` 把进程插入队尾，从而保留已有进程的 FIFO 顺序。入队前断言 `proc->rq == NULL` 且 `run_link` 处于自环空闲状态，防止同一 PCB 重复入队；完成后设置 `proc->rq = rq` 并增加 `proc_num`。
+
+`RR_dequeue()` 要求进程确实属于目标队列、链表节点已入队且计数大于零。它使用 `list_del_init()` 移除并重新初始化节点，随后清空 `proc->rq`、减少 `proc_num`。因此始终维持以下一致性：
+
+```text
+进程在队列中  <=>  proc->rq == rq 且 run_link 已连接
+rq->proc_num  ==   实际运行队列节点数
+```
+
+断言会暴露重复入队、重复出队、跨队列删除和计数下溢，而不是让错误继续破坏链表。
+
+### 4.3 选择与时间片管理
+
+`RR_pick_next()` 在队列为空时返回 `NULL`，否则只读取队首节点并用 `le2proc()` 得到 PCB；它不修改链表和计数，实际出队仍由通用 `schedule()` 完成。
+
+入队时，如果原时间片位于 `(0, max_time_slice]`，则保留剩余值；如果时间片不大于零或超过上限，则重新赋值为 `max_time_slice`。这使被时间片抢占的进程再次入队时获得新时间片，同时允许因其他原因主动让出 CPU 的进程保留尚未用完的时间片。
+
+`RR_proc_tick()` 每次只处理当前进程：时间片大于零时减一；调用时已经不大于零则规范化为零，避免出现负数。减至零或原本为零时只设置 `need_resched = 1`，不在中断上下文中直接调用 `schedule()`。
+
+### 4.4 RR 调度流程
+
+```text
+wakeup_proc(proc)
+  -> RR_enqueue(proc) 放入队尾并设置/保留时间片
+
+时钟中断
+  -> sched_class_proc_tick(current)
+  -> RR_proc_tick(current)
+  -> 时间片耗尽时设置 need_resched
+
+Trap 返回安全调度点
+  -> schedule()
+  -> 当前进程仍可运行：RR_enqueue(current) 放回队尾
+  -> RR_pick_next() 读取队首
+  -> RR_dequeue(next)
+  -> proc_run(next)
+```
+
+由此形成“队首运行、耗尽后回到队尾”的时间片轮转。空队列时 `schedule()` 回退到 `idleproc`。
+
+### 4.5 边界情况
+
+- 空队列选择：返回 `NULL`，不访问无效节点。
+- 非法时间片：入队时恢复为队列上限。
+- 时间片已经为零：不会继续减成负数，直接请求重新调度。
+- 重复入队/出队：由 `rq`、自环节点及 `proc_num` 断言共同检测。
+- 单节点队列：队首和队尾为同一进程，出队后恢复合法空队列。
+- 主动让出 CPU：合法剩余时间片在重新入队时保留。
+
+### 4.6 实际验证结果
+
+执行干净构建：
+
+```bash
+cd /home/fall/oslab/OS/code
+make clean
+make -j2
+```
+
+内核成功链接并生成 `bin/ucore.img`。除 `user/testbss.c` 故意越界测试对应的既有编译器警告外，没有 RR 引入的编译错误。
+
+使用 QEMU 4.1.1 启动默认内核，实际观察到：
+
+```text
+sched class: RR_scheduler
+++ setup timer interrupts
+kernel_execve: pid = 2, name = "exit".
+exit pass.
+all user-mode processes have quit.
+init check memory pass.
+```
+
+之后 `initproc` 返回引发框架已有的 `idleproc or initproc cannot exit` panic，并稳定进入 Kernel Debug Monitor；该现象不是 RR 失败，测试进程和内存回收已在 panic 前完成。
+
+直接执行 `make run-priority` 时，官方规则尝试调用当前环境未安装的 Spike，返回 `spike: No such file or directory`。因此保持官方源码不变，先执行 `make build-priority`，再用项目现有 QEMU 启动同一个 `bin/ucore.img`。五个子进程实际输出为：
+
+```text
+child pid 3, acc 1168000, time 2010
+child pid 4, acc 1140000, time 2010
+child pid 5, acc 1140000, time 2010
+child pid 6, acc 1164000, time 2010
+child pid 7, acc 1144000, time 2010
+sched result: 1 1 1 1 1
+all user-mode processes have quit.
+init check memory pass.
+```
+
+各进程获得的 CPU 时间接近，且结果不随 `lab6_priority` 变化，符合普通 RR 的公平轮转语义。
+
+最后执行未经修改的 `make grade`，注入步骤成功，但综合测试无法链接。展开评分临时副本后唯一错误为：
+
+```text
+undefined reference to `stride_sched_class'
+```
+
+这说明 `default_sched_class` 和 RR 实现已经满足链接要求，但官方注入会同时调用 RR 与 Stride 测试，模块三未完成前无法实际运行其中的 RR 断言。因此本阶段不声称取得官方分数，也没有用伪造 Stride 符号绕过。
+
+### 4.7 算法优缺点与时间片影响
+
+RR 的优点是实现简单、无饥饿、交互进程响应较均匀，对所有可运行进程提供近似相同的 CPU 份额；缺点是不了解进程优先级、截止时间和历史行为，无法表达差异化服务，频繁轮转还会带来上下文切换与缓存失效开销。
+
+时间片过小会提高短任务和交互任务的响应速度，但增加切换开销；时间片过大可减少切换，却会逐渐退化为 FCFS，使后到进程等待更久。本实验采用 `MAX_TIME_SLICE = 5`，在教学环境中平衡轮转可见性和切换成本。当前实现是单运行队列、单 Hart 模型，不具备多核负载均衡、每 CPU 运行队列和跨核同步能力。
 
 ## 5. 功能模块三：Stride Scheduling
 

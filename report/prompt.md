@@ -301,3 +301,329 @@ void interrupt_handler(struct trapframe *tf);
 - 汇报修改文件、实现情况、构建结果、Commit SHA 和远程推送结果。
 
 本阶段只完成模块一，不进入模块二或模块三。
+
+# Lab 6 · Prompt 3
+
+&#x20;  \
+[PROMPT]\
+\
+任务：修改 /home/fall/oslab/OS/code/kern/schedule/default_sched.c，实现 Lab 6 的 Round Robin（RR）时间片轮转调度器，包括运行队列初始化、进程入队、出队、选择下一进程、时间片更新和调度类注册。\
+\
+操作要求：\
+\
+1\. 必须直接修改项目中的实际源代码，不要仅展示代码片段。\
+2\. 当前开发分支为 lab6，模块一已完成，最近提交为 0bba9e0438bdfce42f52ca5d3dd611e8909518cd。修改前检查 Git 状态，保护已有的未提交修改。\
+3\. 阅读官方 Lab 6 指导书和现有调度框架，核对相关数据结构及接口。\
+4\. 保留已有代码，主要在 default_sched.c 的官方 lab6 function2 标记位置补全实现，将 YOUR CODE 替换为学号 2413995。\
+5\. 不修改通用调度框架中已正确实现的逻辑，不提前实现 Stride Scheduling 或 Challenge。\
+6\. 不修改官方测试程序、评分脚本及测试断言。\
+7\. 保留 Lab 2～5 的已有功能，不修改 lab5 分支和归档。\
+8\. 完成后执行实际编译、运行能够执行的测试，并检查边界情况。发现错误时分析原因并修复。\
+\
+输出要求：\
+\
+1\. 直接完成 RR 调度器的代码实现。\
+2\. 在 report/report.md 的第四部分补充 RR 调度器的实现原理、关键代码分析、数据结构维护、时间片管理、调度流程、算法优缺点以及实际验证结果。\
+3\. 将用户本次提供的完整四段式 Prompt 原样追加至 report/prompt.md，标题为“Lab 6 · Prompt 3”。不需要重新编写、整理、总结或改写四段式结构。\
+4\. 不覆盖已有的 Prompt 1 和 Prompt 2。\
+5\. 完成阶段性验证后，提交并推送至 origin/lab6。\
+6\. 最后报告修改文件、测试结果、未完成内容、Git 提交 SHA 和推送状态。\
+\
+[RELY]\
+\
+// 宏定义\
+\
+\#define MAX_TIME_SLICE 5\
+\
+// 调度类\
+\
+struct sched_class {\
+&#x20;   const char \*name;\
+&#x20;   void (\*init)(struct run_queue \*rq);\
+&#x20;   void (\*enqueue)(struct run_queue \*rq,\
+&#x20;                   struct proc_struct \*proc);\
+&#x20;   void (\*dequeue)(struct run_queue \*rq,\
+&#x20;                   struct proc_struct \*proc);\
+&#x20;   struct proc_struct \*(\*pick_next)(\
+&#x20;                   struct run_queue \*rq);\
+&#x20;   void (\*proc_tick)(struct run_queue \*rq,\
+&#x20;                     struct proc_struct \*proc);\
+};\
+\
+// 运行队列\
+\
+struct run_queue {\
+&#x20;   list_entry_t run_list;\
+&#x20;   unsigned int proc_num;\
+&#x20;   int max_time_slice;\
+&#x20;   skew_heap_entry_t \*lab6_run_pool;\
+};\
+\
+// PCB 中的相关字段\
+\
+struct run_queue \*rq;\
+list_entry_t run_link;\
+int time_slice;\
+volatile bool need_resched;\
+\
+// 已有链表接口\
+\
+void list_init(list_entry_t \*elm);\
+void list_add_before(list_entry_t \*listelm,\
+&#x20;                    list_entry_t \*elm);\
+void list_del(list_entry_t \*listelm);\
+void list_del_init(list_entry_t \*listelm);\
+bool list_empty(list_entry_t \*list);\
+list_entry_t \*list_next(list_entry_t \*listelm);\
+\
+// 已有转换宏\
+\
+le2proc(le, member)\
+\
+// 已有调度类声明\
+\
+extern struct sched_class default_sched_class;\
+\
+// 已有调度机制\
+\
+sched_init() 负责设置 default_sched_class、\
+初始化运行队列并调用调度类的 init 接口。\
+\
+wakeup_proc() 通过调度类接口将可运行进程入队。\
+\
+schedule() 负责将仍可运行的当前进程重新入队，\
+选择下一进程，将其出队并完成上下文切换。\
+\
+sched_class_proc_tick() 将普通进程的时钟节拍\
+传递给当前调度类的 proc_tick 接口。\
+\
+以上定义均来自当前 lab6 分支。\
+实际执行时应核对本地源码。\
+\
+[GUARANTEE]\
+\
+必须实现以下接口：\
+\
+static void\
+RR_init(struct run_queue \*rq);\
+\
+static void\
+RR_enqueue(struct run_queue \*rq,\
+&#x20;          struct proc_struct \*proc);\
+\
+static void\
+RR_dequeue(struct run_queue \*rq,\
+&#x20;          struct proc_struct \*proc);\
+\
+static struct proc_struct \*\
+RR_pick_next(struct run_queue \*rq);\
+\
+static void\
+RR_proc_tick(struct run_queue \*rq,\
+&#x20;            struct proc_struct \*proc);\
+\
+struct sched_class default_sched_class;\
+\
+要求：\
+\
+1\. 函数签名必须与 sched_class 的对应接口一致。\
+2\. default_sched_class 必须正确注册全部五个函数。\
+3\. 可以增加必要的 static 辅助函数，但不改变公开接口。\
+4\. 不引入其他调度算法。\
+\
+[SPECIFICATION]\
+\
+\## RR_init\
+\
+Pre-Condition：\
+\
+\- rq 指向有效的运行队列。\
+\- 调度框架已设置最大时间片。\
+\
+Post-Condition：\
+\
+\- RR 运行队列处于合法的空队列状态。\
+\- proc_num 为 0。\
+\- 最大时间片设置保持不变。\
+\
+Requirements：\
+\
+\- 初始化队列头。\
+\- 不创建进程，不提前执行入队操作。\
+\
+\## RR_enqueue\
+\
+Pre-Condition：\
+\
+\- rq 和 proc 有效。\
+\- proc 是可运行进程。\
+\- proc 尚未位于任何运行队列中。\
+\
+Post-Condition：\
+\
+\- proc 加入运行队列尾部。\
+\- proc->rq 指向所属运行队列。\
+\- proc_num 增加 1。\
+\- 进程剩余时间片处于有效范围。\
+\- 队列中其他进程的相对顺序保持不变。\
+\
+Case 1：\
+\
+若剩余时间片大于 0 且不超过最大时间片，\
+则保留当前剩余时间片。\
+\
+Case 2：\
+\
+若剩余时间片小于等于 0 或超过最大时间片，\
+则将其设置为最大时间片。\
+\
+Requirements：\
+\
+\- 维护双向链表完整性。\
+\- 避免重复入队。\
+\- 保证 proc_num 与实际队列节点数量一致。\
+\
+\## RR_dequeue\
+\
+Pre-Condition：\
+\
+\- rq 和 proc 有效。\
+\- proc 当前属于 rq。\
+\- proc 位于运行队列中。\
+\- proc_num 大于 0。\
+\
+Post-Condition：\
+\
+\- proc 从运行队列中移除。\
+\- proc->rq 被清除。\
+\- proc_num 减少 1。\
+\- proc 的链表节点恢复为合法的未入队状态。\
+\- 其余进程的相对顺序保持不变。\
+\
+Requirements：\
+\
+\- 避免重复出队和队列数量下溢。\
+\- 不修改进程剩余时间片。\
+\
+\## RR_pick_next\
+\
+Pre-Condition：\
+\
+\- rq 已初始化。\
+\- 运行队列结构有效。\
+\
+Post-Condition：\
+\
+\- 返回下一次应该获得 CPU 的进程。\
+\- 不改变队列结构、进程数量和时间片。\
+\
+Case 1：\
+\
+若运行队列为空，则返回 NULL。\
+\
+Case 2：\
+\
+若运行队列非空，则返回队首进程。\
+\
+Requirements：\
+\
+\- 遵循先进先出的选择顺序。\
+\- 不在该函数中直接移除进程。\
+\
+\## RR_proc_tick\
+\
+Pre-Condition：\
+\
+\- rq 和 proc 有效。\
+\- proc 是当前正在执行的普通进程。\
+\
+Post-Condition：\
+\
+\- 处理当前进程的一个时钟节拍。\
+\- 时间片耗尽时标记需要重新调度。\
+\- 不直接执行上下文切换。\
+\
+Case 1：\
+\
+若剩余时间片大于 0，则递减 1。\
+\
+Case 2：\
+\
+若递减后时间片为 0，则设置：\
+\
+proc->need_resched = 1;\
+\
+Case 3：\
+\
+若调用时剩余时间片已经为 0，\
+则保持时间片为 0，并设置重新调度标志。\
+\
+Requirements：\
+\
+\- 时间片不得被递减为负数。\
+\- 不在时钟中断中直接调用 schedule()。\
+\- 不修改其他进程的时间片。\
+\- 时间片重新分配由入队逻辑完成。\
+\
+\## default_sched_class\
+\
+Pre-Condition：\
+\
+\- 五个 RR 调度接口已经实现。\
+\
+Post-Condition：\
+\
+\- 定义可供调度框架引用的 default_sched_class。\
+\- name 为 "RR_scheduler"。\
+\- init 指向 RR_init。\
+\- enqueue 指向 RR_enqueue。\
+\- dequeue 指向 RR_dequeue。\
+\- pick_next 指向 RR_pick_next。\
+\- proc_tick 指向 RR_proc_tick。\
+\
+Requirements：\
+\
+\- 不修改通用调度框架已有的调度器选择逻辑。\
+\- 保证所有函数指针类型正确。\
+\
+\## 阶段验证\
+\
+完成实现后执行：\
+\
+git diff --check\
+\
+cd /home/fall/oslab/OS/code\
+make clean\
+make -j2\
+\
+如果成功生成内核镜像，则运行 QEMU，\
+验证内核启动、进程调度和时间片轮转行为。\
+\
+同时检查并执行当前适用的官方测试。\
+\
+由于 Stride Scheduling 尚未实现，\
+综合评分可能因缺少 stride_sched_class 而失败。\
+\
+必须区分 RR 实现错误与后续模块未完成造成的失败。\
+不得通过伪造符号或修改官方测试绕过问题。\
+\
+如实记录全部测试结果。\
+\
+\## 提交要求\
+\
+完成实现与阶段验证后：\
+\
+1\. 检查所有修改。\
+2\. 确认未修改官方测试。\
+3\. 确认未实现 Stride 或 Challenge。\
+4\. 将实现、实验报告和原始 Prompt 一起提交。\
+5\. 推送至 origin/lab6。\
+\
+建议提交信息：\
+\
+Lab 6: implement Round Robin scheduler\
+\
+不得强制推送。\
+\
+最终报告实际修改内容、测试结果、\
+Git Commit SHA、推送状态和工作区状态。\
