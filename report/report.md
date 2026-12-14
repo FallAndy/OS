@@ -261,7 +261,123 @@ RR 的优点是实现简单、无饥饿、交互进程响应较均匀，对所�
 
 ## 5. 功能模块三：Stride Scheduling
 
-待实现 `proc_stride_comp_f()`、`stride_init()`、`stride_enqueue()`、`stride_dequeue()`、`stride_pick_next()`、`stride_proc_tick()` 和 `stride_sched_class`。后续将验证优先级为零、无符号 stride 溢出、斜堆一致性及 CPU 时间比例。
+### 5.1 基本原理与比例关系
+
+Stride Scheduling 为每个进程维护累计值 `stride`，每次选择当前 `stride` 最小的进程，并在选中时增加：
+
+```text
+pass = BIG_STRIDE / effective_priority
+stride = stride + pass
+```
+
+优先级越高，单次增加的 pass 越小，因此更快再次成为最小值。经过足够多次选择后，各进程的累计 stride 大致接近，即：
+
+```text
+n_i * BIG_STRIDE / priority_i ≈ 常数
+```
+
+所以调度次数 `n_i` 与 `priority_i` 近似成正比。实现采用 `BIG_STRIDE = 0x7fffffff`，既充分利用 32 位精度，又保证单次最大步长小于模空间的一半，为回绕比较提供前提。
+
+### 5.2 斜堆与回绕比较
+
+运行队列的 `lab6_run_pool` 指向最小斜堆根，PCB 内同名字段是该进程的堆节点。`proc_stride_comp_f()` 先用 `to_struct()` 取得两个 PCB，再计算无符号差值 `stride_a - stride_b`：
+
+- 差值为 0：两者相等，返回 0；
+- 差值大于 `0x80000000`：在模 `2^32` 顺序中 a 位于 b 之前，返回 -1；
+- 差值小于该值：返回 1；
+- 恰好相差 `2^31` 时循环顺序本身存在歧义，使用普通数值顺序作为稳定、反对称的决胜规则。
+
+该实现始终返回精确的 `-1/0/1`，适配 `skew_heap_merge()` 对 `comp(a, b) == -1` 的判断，并避免依赖超范围无符号值转换为有符号值的实现相关行为。
+
+### 5.3 六个接口的实现
+
+- `proc_stride_comp_f()`：只比较 stride，不修改进程状态。
+- `stride_init()`：初始化通用链表头，将斜堆根置为 `NULL`、计数清零；若时间片上限无效则恢复为 `MAX_TIME_SLICE`。
+- `stride_enqueue()`：断言进程尚未属于队列且堆节点为空，通过 `skew_heap_insert()` 插入；更新时间片、`rq` 和 `proc_num`，但不增加 stride。
+- `stride_dequeue()`：通过 `skew_heap_remove()` 删除根或内部节点，更新堆根、清空 `rq`、减少计数，并用 `skew_heap_init()` 恢复节点的安全未入堆状态。
+- `stride_pick_next()`：空堆返回 `NULL`；否则取得根进程，在不出队的情况下增加一次 pass 后返回。零优先级按 1 处理，极端高优先级导致整数除法结果为 0 时把 pass 下限设为 1。
+- `stride_proc_tick()`：只递减当前进程的时间片；减至零或原本为零时设置 `need_resched`，不增加 stride，也不直接切换上下文。
+
+`stride_sched_class` 以名称 `stride_scheduler` 注册上述五个调度操作，且不覆盖 RR 的 `default_sched_class`。
+
+### 5.4 数据结构一致性与调度流程
+
+实现维护以下不变量：
+
+```text
+proc 在 Stride 堆中  <=>  proc->rq == rq
+rq->proc_num         ==   堆中实际节点数量
+rq->lab6_run_pool == NULL <=> proc_num == 0
+非空堆根的 parent   ==   NULL
+已出队节点的 parent/left/right 全为 NULL
+```
+
+调度流程为：进程唤醒时插入斜堆；时钟耗尽后设置 `need_resched`；`schedule()` 把仍可运行的当前进程重新入堆，再由 `stride_pick_next()` 取得最小根并增加其 stride，随后通用框架调用 `dequeue()` 移除该进程并通过 `proc_run()` 切换。更新 stride 发生在 `pick_next()`，符合官方测试约定。
+
+### 5.5 与 RR 的区别
+
+RR 使用 FIFO 链表，每个进程获得近似相等的 CPU 份额；Stride 使用最小斜堆并通过 pass 表达权重，可以提供确定性的比例份额。RR 入队和选择成本分别为 O(1)；当前斜堆的插入和删除为摊还 O(log n)，读取最小根为 O(1)。Stride 的代价是状态和溢出处理更复杂，还需要保证优先级非零及堆节点一致性。
+
+### 5.6 官方构建与评分
+
+实现后执行：
+
+```bash
+make clean
+make -j2
+make grade
+```
+
+默认 RR 内核成功编译链接。第一次官方评分中，两项结构测试和基础输出均通过，但 `priority.c` 在完成前被 `DEBUG_GRADE` 提前终止，结果为 30/60：
+
+```text
+-RR Scheduler: OK
+-Stride Scheduler: OK
+WRONG: missing 'all user-mode processes have quit.'
+       missing 'init check memory pass.'
+-check output: OK
+Total Score: 30/60
+```
+
+原始日志显示程序只运行到第 100 个 tick 就由 `print_ticks()` 执行 EOT panic。官方 `priority.c` 明确要求运行超过 2000 ms，而当前时钟每 10 ms 一次，100 ticks 仅约 1000 ms，因此这两个官方框架条件相互冲突。没有修改评分脚本、测试或期望输出，而是在 `trap.c` 中保留每 100 ticks 打印的行为，将 `DEBUG_GRADE` 的兜底 EOT 延后到 300 ticks。正常构建不定义该宏，因此正常内核运行完全不受影响。
+
+修复后再次执行未经修改的官方评分，真实结果为：
+
+```text
+lab6 injection complete
+priority:                (3.1s)
+  -check result:                               -RR Scheduler: OK
+  -Stride Scheduler:                         OK
+OK
+  -check output:                             OK
+Total Score: 60/60
+```
+
+### 5.7 隔离专项测试与比例验证
+
+专项测试在 `/tmp/lab6-stride-codex-20261214` 的独立代码副本中完成。该副本临时选择 `stride_sched_class`，正式工作树中的 `sched.c` 始终保持默认 RR。测试覆盖：空堆、单节点、根/非根删除、零优先级、时间片耗尽、节点归属和计数恢复、`uint32_t` 回绕以及恰好半范围的歧义策略。
+
+在五个优先级为 1～5 的模拟进程上执行 15000 次“选择—出队—重新入队”，真实输出为：
+
+```text
+Stride deterministic counts: 1000 2000 3000 4000 5000
+Stride extra tests: PASS
+```
+
+随后在同一隔离构建中运行官方 `priority.c`，实际工作量为：
+
+```text
+pid 3 / priority 1:  572000
+pid 4 / priority 2:  868000
+pid 5 / priority 3: 1152000
+pid 6 / priority 4: 1432000
+pid 7 / priority 5: 1732000
+sched result: 1 2 2 3 3
+all user-mode processes have quit.
+init check memory pass.
+```
+
+有限的两秒测试包含创建、系统调用和边界取整开销，因此工作量不是精确的 1:2:3:4:5；但它随优先级单调增加，比例形态与指导书示例的 `sched result: 1 1 2 2 3` 一致。独立的 15000 次纯调度测试则准确验证了长期调度次数与优先级成正比。
 
 ## 6. Challenge 规划
 

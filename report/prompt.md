@@ -627,3 +627,545 @@ Lab 6: implement Round Robin scheduler\
 \
 最终报告实际修改内容、测试结果、\
 Git Commit SHA、推送状态和工作区状态。\
+
+# Lab 6 · Prompt 4：Stride Scheduling 调度器实现
+
+[PROMPT]
+
+任务：
+
+在现有 riscv64-ucore Lab 6 工程中，实现 Stride Scheduling 步长调度算法，并完成编译、官方测试、运行验证、实验报告和 Git 提交。
+
+项目根目录：/home/fall/oslab/OS
+目标分支：lab6
+学号：2413995
+
+已完成模块：
+
+- 模块一：调度框架准备。
+- 模块二：Round Robin 调度器。
+
+上一阶段提交：
+bd07f0952aa4a914e6afa3e2a859ff8fcf207eea
+
+本阶段主要修改：
+
+code/kern/schedule/default_sched_stride.c
+
+一、操作要求
+
+1. 直接读取并修改真实工程文件，不要仅展示代码片段。
+2. 首先确认当前位于 lab6 分支，检查 Git 状态，不覆盖任何未提交修改。
+3. 阅读当前版本的官方 Lab 6 指导书，以及项目中的 sched.c、sched.h、default_sched.h、proc.h、proc.c、skew_heap.h 和相关测试文件。
+4. 在 default_sched_stride.c 的官方 lab6 function3 标记位置实现 Stride 调度器。
+5. 将 YOUR CODE 替换为学号 2413995，并保留实验标记。
+6. 使用项目已有的斜堆接口维护运行队列，不自行替换为其他优先队列。
+7. 保留已经完成的 RR 调度器和 Lab 2～5 功能。
+8. 不修改官方测试、评分脚本、断言及其预期结果。
+9. 不提前实现 FIFO、SJF、CFS 等 Challenge。
+10. 遇到编译错误、内核异常或测试失败时，定位并修复真实原因，不使用虚假符号或绕过测试的方式获得通过。
+
+二、输出要求
+
+1. 完成 Stride 调度器全部必需函数。
+2. 在 report/report.md 第五部分补充详细的 Stride Scheduling 实现分析。
+3. 将本次用户提供的完整四段式 Prompt 原样追加至 report/prompt.md，标题为“Lab 6 · Prompt 4”，不要重新编写或整理 Prompt 内容。
+4. 保留已有 Prompt 1～3。
+5. 真实执行构建、QEMU 测试和官方评分。
+6. 对 Stride 的优先级比例、步长溢出、斜堆操作及时间片管理开展验证。
+7. 阶段验收符合要求后独立提交并推送至 origin/lab6。
+
+[RELY]
+
+以下依赖已根据当前 lab6 分支核对。
+执行时仍应以本地实际源码为准。
+
+一、调度类接口
+
+struct sched_class {
+    const char *name;
+    void (*init)(struct run_queue *rq);
+    void (*enqueue)(struct run_queue *rq,
+                    struct proc_struct *proc);
+    void (*dequeue)(struct run_queue *rq,
+                    struct proc_struct *proc);
+    struct proc_struct *(*pick_next)(
+                    struct run_queue *rq);
+    void (*proc_tick)(struct run_queue *rq,
+                      struct proc_struct *proc);
+};
+
+二、运行队列结构
+
+struct run_queue {
+    list_entry_t run_list;
+    unsigned int proc_num;
+    int max_time_slice;
+    skew_heap_entry_t *lab6_run_pool;
+};
+
+Stride 主要使用：
+
+- lab6_run_pool：斜堆根节点。
+- proc_num：队列进程数量。
+- max_time_slice：最大时间片。
+
+三、PCB 中的相关字段
+
+struct run_queue *rq;
+int time_slice;
+volatile bool need_resched;
+skew_heap_entry_t lab6_run_pool;
+uint32_t lab6_stride;
+uint32_t lab6_priority;
+
+其中：
+
+lab6_run_pool：进程对应的斜堆节点。
+lab6_stride：进程累计步长。
+lab6_priority：进程权重或优先级。
+time_slice：剩余时间片。
+rq：所属运行队列。
+
+四、斜堆节点
+
+struct skew_heap_entry {
+    struct skew_heap_entry *parent;
+    struct skew_heap_entry *left;
+    struct skew_heap_entry *right;
+};
+
+typedef struct skew_heap_entry skew_heap_entry_t;
+
+五、斜堆操作
+
+typedef int (*compare_f)(void *a, void *b);
+
+已有接口：
+
+skew_heap_init(...)
+skew_heap_merge(...)
+skew_heap_insert(...)
+skew_heap_remove(...)
+
+其返回类型、参数和行为以 libs/skew_heap.h 为准。
+
+比较函数需要与当前斜堆实现兼容。
+
+当前 skew_heap_merge() 使用：
+
+if (comp(a, b) == -1)
+
+判断第一个节点是否应作为优先根节点。
+
+因此比较函数返回值不能简单假定任意负数都有效，应返回明确的 -1、0 或 1。
+
+六、容器转换
+
+可以使用 to_struct 宏将斜堆节点转换为对应的 proc_struct。
+
+注意区分：
+
+proc->lab6_run_pool：单个进程的斜堆节点。
+
+rq->lab6_run_pool：整个运行队列的斜堆根指针。
+
+七、优先级处理
+
+当前 proc.c 中的 lab6_set_priority() 已实现：
+
+current->lab6_priority =
+    (priority == 0) ? 1 : priority;
+
+但新进程的初始 lab6_priority 为 0。
+
+因此 Stride 实现仍须在计算步长时安全处理零优先级，避免除零。
+
+八、调度框架
+
+sched.c 当前默认选择：
+
+sched_class = &default_sched_class;
+
+即 RR 调度器。
+
+default_sched.h 已声明：
+
+extern struct sched_class stride_sched_class;
+
+本阶段应实现该符号。
+
+官方评分会直接调用 stride_sched_class 的接口，因此即使默认调度器仍为 RR，也必须保证 Stride 类可以独立使用。
+
+九、官方测试约束
+
+tools/test_lab6.c 中的 Stride 测试要求：
+
+- stride_sched_class.name 等于 "stride_scheduler"。
+- 五个接口函数指针全部非空。
+- init 后 proc_num == 0。
+- init 后 lab6_run_pool == NULL。
+- enqueue 能正确增加队列数量。
+- pick_next 选择最小 stride 的进程。
+- pick_next 之后，被选中进程的 lab6_stride 必须增加。
+- proc_tick 能在时间片耗尽时设置 need_resched。
+- dequeue 后队列数量正确。
+- 所有进程出队后堆根为 NULL。
+
+特别注意：
+
+本项目的 Stride 测试要求在 pick_next 阶段更新累计 stride，不能把该更新推迟到 dequeue 或 proc_tick。
+
+[GUARANTEE]
+
+必须完成以下函数和对象：
+
+static int
+proc_stride_comp_f(void *a, void *b);
+
+static void
+stride_init(struct run_queue *rq);
+
+static void
+stride_enqueue(struct run_queue *rq,
+               struct proc_struct *proc);
+
+static void
+stride_dequeue(struct run_queue *rq,
+               struct proc_struct *proc);
+
+static struct proc_struct *
+stride_pick_next(struct run_queue *rq);
+
+static void
+stride_proc_tick(struct run_queue *rq,
+                 struct proc_struct *proc);
+
+struct sched_class stride_sched_class;
+
+实现要求：
+
+1. 使用已有斜堆接口完成进程管理。
+2. 使用 stride 值作为进程选择依据。
+3. 优先级越高，步长增量越小。
+4. 正确处理优先级为零的情况。
+5. 正确处理 uint32_t 累计 stride 的回绕比较。
+6. 保持斜堆结构、进程队列归属和 proc_num 一致。
+7. 五个接口必须与 sched_class 兼容。
+8. 不破坏已经完成的 RR 调度器。
+
+[SPECIFICATION]
+
+一、proc_stride_comp_f()
+
+Pre-Condition：
+
+- a 和 b 指向有效的进程斜堆节点。
+- 节点可以转换为对应的 proc_struct。
+
+Post-Condition：
+
+- 根据两个进程的 lab6_stride 返回比较结果。
+
+Case 1：
+
+若 a 对应进程的 stride 小于 b，则返回 -1。
+
+Case 2：
+
+若两个 stride 相等，则返回 0。
+
+Case 3：
+
+若 a 对应进程的 stride 大于 b，则返回 1。
+
+Requirements：
+
+- 比较应正确考虑 uint32_t 回绕。
+- 不得直接依赖普通无符号大小比较处理回绕。
+- 对于模 2^32 的差值，可在有效比较距离小于半个取值空间的前提下使用回绕比较。
+- 对于恰好相差 2^31 的歧义情况，必须明确处理策略。
+- 避免有符号溢出及不必要的实现相关转换。
+- 不修改任一进程的 stride。
+- 确保返回值适配 skew_heap_merge() 对 -1 的精确判断。
+
+二、stride_init()
+
+Pre-Condition：
+
+- rq 有效。
+- 调度器尚未开始管理进程。
+
+Post-Condition：
+
+- rq->lab6_run_pool == NULL。
+- rq->proc_num == 0。
+- rq 的最大时间片有效。
+
+Requirements：
+
+- 初始化 Stride 使用的运行队列状态。
+- 若最大时间片尚未设置，则使用 MAX_TIME_SLICE。
+- 不破坏已有 RR 结构。
+- 不创建或调度任何进程。
+
+三、stride_enqueue()
+
+Pre-Condition：
+
+- rq 和 proc 有效。
+- proc 需要进入运行队列。
+- proc 尚未被任何运行队列管理。
+
+Post-Condition：
+
+- proc 的斜堆节点被插入 rq。
+- proc->rq 指向 rq。
+- rq->proc_num 增加 1。
+- 斜堆根指针更新正确。
+- 进程拥有合法的时间片。
+
+Case 1：
+
+若 time_slice 位于 (0, max_time_slice]，
+则保留剩余时间片。
+
+Case 2：
+
+若 time_slice 小于等于 0 或超过最大值，
+则恢复为 max_time_slice。
+
+Requirements：
+
+- 使用 skew_heap_insert。
+- 使用 proc_stride_comp_f 比较节点。
+- 防止重复入队。
+- 确保根节点 parent 指针正确。
+- 不在入队时增加累计 stride。
+- 保持斜堆最小根性质。
+
+四、stride_dequeue()
+
+Pre-Condition：
+
+- rq 和 proc 有效。
+- proc 当前属于 rq。
+- proc 的斜堆节点当前位于该队列中。
+- proc_num 大于 0。
+
+Post-Condition：
+
+- proc 从斜堆中移除。
+- rq->lab6_run_pool 更新正确。
+- rq->proc_num 减少 1。
+- proc->rq 被清除。
+- 被移除节点恢复安全的未入堆状态。
+
+Requirements：
+
+- 使用 skew_heap_remove。
+- 正确处理删除根节点、内部节点和最后一个节点。
+- 确保删除后斜堆结构合法。
+- 防止重复出队及数量下溢。
+- 不再次增加进程 stride。
+- 不错误清除剩余时间片。
+
+五、stride_pick_next()
+
+Pre-Condition：
+
+- rq 已初始化。
+- 斜堆结构合法。
+
+Post-Condition：
+
+- 选取当前累计 stride 最小的进程。
+- 对选中的进程增加一次 pass。
+- 不直接将该进程移出斜堆。
+- 不改变 proc_num。
+
+Case 1：
+
+若斜堆为空，则返回 NULL。
+
+Case 2：
+
+若斜堆非空，则取根节点对应的进程。
+
+步长更新：
+
+pass = BIG_STRIDE / effective_priority
+
+proc->lab6_stride += pass
+
+其中 effective_priority 必须大于零。
+
+Requirements：
+
+- 使用合理的 BIG_STRIDE 常量。
+- BIG_STRIDE 的选择应与官方指导书及 uint32_t 的溢出比较方案一致。
+- 对零优先级采用安全的有效优先级。
+- 避免除零。
+- 选择后更新 stride，满足官方测试。
+- 不在此函数中直接调用 dequeue。
+- 不对其他进程增加 stride。
+- 考虑整数除法造成 pass 为零的极端优先级情况，并采取与指导书相容的处理方式。
+
+六、stride_proc_tick()
+
+Pre-Condition：
+
+- rq 和 proc 有效。
+- proc 为当前运行的普通进程。
+
+Post-Condition：
+
+- 当前进程消耗一个时钟节拍。
+- 时间片耗尽时设置 need_resched。
+- 不直接进行上下文切换。
+
+Case 1：
+
+若剩余时间片大于零，则减一。
+
+Case 2：
+
+若减至零，则设置：
+
+proc->need_resched = 1;
+
+Case 3：
+
+若时间片已经为零，则不允许进一步减为负数，并请求重新调度。
+
+Requirements：
+
+- 不修改其他进程时间片。
+- 不在 proc_tick 中增加 stride。
+- 不在中断处理中直接调用 schedule()。
+
+七、stride_sched_class
+
+Pre-Condition：
+
+- Stride 的五个调度接口已经实现。
+
+Post-Condition：
+
+- 定义全局 stride_sched_class。
+- name 为 "stride_scheduler"。
+- init、enqueue、dequeue、pick_next、proc_tick 分别绑定对应函数。
+
+Requirements：
+
+- 符号与 default_sched.h 声明一致。
+- 不覆盖 RR 的 default_sched_class。
+- 支持官方测试直接调用 Stride 调度类。
+
+八、测试与验收
+
+完成实现后执行：
+
+cd /home/fall/oslab/OS
+
+git diff --check
+
+cd code
+
+make clean
+make -j2
+
+确认普通内核成功链接。
+
+然后执行：
+
+make grade
+
+记录官方评分的真实输出，包括：
+
+- RR Scheduler 测试
+- Stride Scheduler 测试
+- priority 程序测试
+- 基础内核输出测试
+- 最终总分
+
+注意：
+
+官方 grade 测试会注入到临时副本中。
+不得修改或规避官方测试。
+
+如果测试失败，定位真实原因并修复。
+
+进一步开展 Stride 专项验证：
+
+1. 空斜堆选择。
+2. 单节点插入与删除。
+3. 多节点最小 stride 选择。
+4. 删除根节点与非根节点。
+5. 优先级为零。
+6. 时间片耗尽。
+7. uint32_t stride 回绕比较。
+8. 队列数量和节点归属一致性。
+9. 不同优先级的 CPU 时间分配。
+
+对实际调度比例进行验证时，应使用隔离的测试构建或临时工作树启用 Stride。
+
+若修改 sched.c 中的默认调度类用于专项测试，必须在完成测试后恢复原有默认 RR 配置，不得把临时修改意外提交。
+
+不得用 RR 的公平输出冒充 Stride 的比例分配结果。
+
+对于官方 priority.c，五个子进程分别使用优先级 1、2、3、4、5。
+
+在真正启用 Stride 且持续运行的情况下，应检查其 CPU 份额是否大致符合 1:2:3:4:5。
+
+测试结果允许合理波动，但必须报告真实数值。
+
+九、实验报告
+
+在 report/report.md 第五部分补充：
+
+1. Stride Scheduling 的基本原理。
+2. pass、priority 和 stride 的关系。
+3. 斜堆结构及比较函数。
+4. 六个函数的实现分析。
+5. 初始化、入队、选择、出队和时钟调度流程。
+6. 零优先级、溢出和节点一致性的处理。
+7. Stride 与 RR 的差异。
+8. 官方评分和专项测试结果。
+9. 发现的问题及修复方法。
+
+使用真实测试输出。
+不要虚构未运行的结果。
+
+十、提交与推送
+
+完成实现并通过阶段验收后：
+
+- 检查 git diff --check。
+- 检查 Git 状态。
+- 确认官方测试未被修改。
+- 确认临时测试修改已经恢复。
+- 确认 RR 功能仍然完整。
+- 确认没有无关构建产物。
+
+提交说明：
+
+Lab 6: implement Stride scheduler
+
+推送至：
+
+origin/lab6
+
+不得强制推送。
+
+完成后汇报：
+
+- 修改文件
+- Stride 实现情况
+- 实际编译结果
+- 官方测试结果及分数
+- Stride 专项测试结果
+- 遗留问题
+- Git Commit SHA
+- 远程同步状态
+- 工作区状态
