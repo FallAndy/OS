@@ -7,6 +7,7 @@
 #include <picirq.h>
 #include <pmm.h>
 #include <proc.h>
+#include <sched.h>
 #include <slub.h>
 #include <stdio.h>
 #include <string.h>
@@ -38,6 +39,7 @@ int kern_init(void) {
     pic_init();   // init interrupt controller
     idt_init();   // init interrupt descriptor table
     vmm_init();   // init virtual memory management
+    sched_init(); // init Lab 6 scheduler framework
     proc_init();  // init process table
 
     clock_init();   // init clock interrupt

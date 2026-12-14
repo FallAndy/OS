@@ -692,6 +692,7 @@ found:
     return 0;
 }
 
+// lab6 function1-1 YOUR CODE update alloc_proc
 // LAB4 function2 2413995
 // lab5 function2 2413995: update alloc_proc for Lab 5 lifecycle fields.
 static struct proc_struct *
@@ -718,6 +719,15 @@ alloc_proc(void)
         list_init(&(proc->hash_link));
     }
     return proc;
+}
+
+// Framework support for the Lab 6 priority system call. The scheduling
+// exercises decide how this value affects process selection.
+void
+lab6_set_priority(uint32_t priority)
+{
+    cprintf("set priority to %d\n", priority);
+    current->lab6_priority = (priority == 0) ? 1 : priority;
 }
 
 static int

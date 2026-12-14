@@ -7,6 +7,7 @@
 #include <assert.h>
 #include <console.h>
 #include <error.h>
+#include <clock.h>
 
 static int sys_exit(uint64_t arg[]);
 static int sys_fork(uint64_t arg[]);
@@ -17,6 +18,8 @@ static int sys_kill(uint64_t arg[]);
 static int sys_getpid(uint64_t arg[]);
 static int sys_putc(uint64_t arg[]);
 static int sys_pgdir(uint64_t arg[]);
+static int sys_gettime(uint64_t arg[]);
+static int sys_lab6_set_priority(uint64_t arg[]);
 
 static int (*syscalls[])(uint64_t arg[]) = {
     [SYS_exit]              sys_exit,
@@ -28,6 +31,8 @@ static int (*syscalls[])(uint64_t arg[]) = {
     [SYS_getpid]            sys_getpid,
     [SYS_putc]              sys_putc,
     [SYS_pgdir]             sys_pgdir,
+    [SYS_gettime]           sys_gettime,
+    [SYS_lab6_set_priority] sys_lab6_set_priority,
 };
 
 #define NUM_SYSCALLS        ((sizeof(syscalls)) / (sizeof(syscalls[0])))
@@ -119,5 +124,19 @@ sys_pgdir(uint64_t arg[])
 {
     (void)arg;
     print_pgdir();
+    return 0;
+}
+
+static int
+sys_gettime(uint64_t arg[])
+{
+    (void)arg;
+    return (int)ticks * 10;
+}
+
+static int
+sys_lab6_set_priority(uint64_t arg[])
+{
+    lab6_set_priority((uint32_t)arg[0]);
     return 0;
 }

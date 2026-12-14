@@ -1,4 +1,4 @@
-PROJ	:= lab5
+PROJ	:= lab6
 EMPTY	:=
 SPACE	:= $(EMPTY) $(EMPTY)
 SLASH	:= /
@@ -66,9 +66,9 @@ ifneq ($(strip $(SHUTDOWN_AFTER)),)
 CFLAGS += -DSHUTDOWN_AFTER=$(SHUTDOWN_AFTER)
 endif
 
-# Lab 5 COW challenge.  The challenge branch enables COW by default while
-# retaining COW_CHALLENGE=0 as a reproducible eager-copy comparison build.
-COW_CHALLENGE ?= 1
+# Preserve the Lab 5 COW implementation as an optional extension, but keep
+# the official Lab 6 scheduling baseline on the eager-copy fork path.
+COW_CHALLENGE ?= 0
 ifeq ($(COW_CHALLENGE),1)
 CFLAGS += -DCOW_CHALLENGE
 else ifneq ($(COW_CHALLENGE),0)
@@ -309,7 +309,7 @@ TOUCH_FILES		:= kern/process/proc.c
 
 MAKEOPTS		:= --quiet --no-print-directory
 
-GRADE_TMP	:= /tmp/lab5_grade
+GRADE_TMP	:= /tmp/lab6_grade
 
 grade:
 	$(V)$(MAKE) $(MAKEOPTS) clean

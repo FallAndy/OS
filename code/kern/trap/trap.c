@@ -15,6 +15,7 @@
 #include <trap.h>
 #include <unistd.h>
 #include <vmm.h>
+#include <proc.h>
 
 #define TICK_NUM 100
 
@@ -101,6 +102,7 @@ trap_instruction_length(uintptr_t epc) {
 static size_t timer_prints;
 #endif
 
+// lab6 function1-2 YOUR CODE update interrupt_handler
 void
 interrupt_handler(struct trapframe *tf) {
     uintptr_t cause =
