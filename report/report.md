@@ -10,9 +10,9 @@
 
 ## 1. 实验目标与整体逻辑
 
-Lab 6 在 Lab 2～5 已有的内存管理、Trap、用户进程和系统调用基础上引入统一调度类。实验计划按“调度框架准备 → Round Robin → Stride Scheduling → 对比与扩展”的顺序进行。
+Lab 6 在 Lab 2～5 已有的内存管理、Trap、用户进程和系统调用基础上引入统一调度类。实验按“调度框架准备 → Round Robin → Stride Scheduling → 综合验收”的顺序完成：先初始化 PCB 调度字段并把时钟节拍交给统一调度类，再实现基于链表的 RR，最后实现基于斜堆的 Stride 并验证优先级比例关系。
 
-当前阶段只完成官方框架整合，没有实现标有 `lab6 ... YOUR CODE` 的正式练习，也没有宣称 Lab 6 评分通过。
+三个必做模块均已实现。最终干净构建成功，未经修改评分逻辑的官方 `make grade` 实测为 `60/60`；FIFO、SJF 和 CFS 等 Challenge 未实现。
 
 ## 2. 官方框架整合
 
@@ -115,7 +115,7 @@ kern_entry
      -> cpu_idle()
 ```
 
-关键顺序是先 `sched_init()`，后 `proc_init()`；因此 `do_fork()` 最终调用 `wakeup_proc()` 时，`sched_class` 和运行队列已经有效。当前框架把 `default_sched_class` 设为默认策略；该对象将在模块二由 RR 的五个操作组成。本阶段没有伪造该符号，所以完整链接仍会在模块二边界停止。
+关键顺序是先 `sched_init()`，后 `proc_init()`；因此 `do_fork()` 最终调用 `wakeup_proc()` 时，`sched_class` 和运行队列已经有效。当前框架把由 RR 五个操作组成的 `default_sched_class` 设为默认策略；Stride 作为独立的 `stride_sched_class` 保留，可在调度类选择处显式切换。
 
 ### 3.7 完整调度流程与 `need_resched`
 
@@ -144,7 +144,7 @@ Supervisor Timer Interrupt
 
 新增 Stride 时，需要实现比较函数及 `init/enqueue/dequeue/pick_next/proc_tick` 五项操作，定义 `stride_sched_class`，并让 `sched_init()` 的 `sched_class` 指向它。Stride 的 `enqueue/dequeue/pick_next` 使用 `run_queue.lab6_run_pool` 和 PCB 的 `lab6_run_pool/lab6_stride/lab6_priority`；通用框架、Trap 时钟入口和进程创建流程不需要改写。
 
-这种切换方式把算法选择集中在一个调度类指针上。当前阶段只分析接入方法，尚未实现或启用 Stride，也没有把对其行为的预期当作运行验证结果。
+这种切换方式把算法选择集中在一个调度类指针上。当前正式构建仍默认选择 RR；Stride 已完成实现，并在隔离副本中显式切换后通过边界、比例和用户态 `priority.c` 测试，避免为了专项验证改变正式工程的默认策略。
 
 ## 4. 功能模块二：Round Robin
 
@@ -245,19 +245,25 @@ init check memory pass.
 
 各进程获得的 CPU 时间接近，且结果不随 `lab6_priority` 变化，符合普通 RR 的公平轮转语义。
 
-最后执行未经修改的 `make grade`，注入步骤成功，但综合测试无法链接。展开评分临时副本后唯一错误为：
+在仅完成模块二、尚未实现 Stride 的阶段，执行未经修改的 `make grade` 时注入步骤成功，但综合测试无法链接。展开评分临时副本后唯一错误为：
 
 ```text
 undefined reference to `stride_sched_class'
 ```
 
-这说明 `default_sched_class` 和 RR 实现已经满足链接要求，但官方注入会同时调用 RR 与 Stride 测试，模块三未完成前无法实际运行其中的 RR 断言。因此本阶段不声称取得官方分数，也没有用伪造 Stride 符号绕过。
+这说明当时 `default_sched_class` 和 RR 实现已经满足链接要求，但官方注入会同时调用 RR 与 Stride 测试，模块三未完成前无法实际运行其中的 RR 断言。因此模块二阶段没有声称取得官方分数，也没有用伪造 Stride 符号绕过；模块三完成后的最终结果见 5.6 和 7.2。
 
 ### 4.7 算法优缺点与时间片影响
 
 RR 的优点是实现简单、无饥饿、交互进程响应较均匀，对所有可运行进程提供近似相同的 CPU 份额；缺点是不了解进程优先级、截止时间和历史行为，无法表达差异化服务，频繁轮转还会带来上下文切换与缓存失效开销。
 
 时间片过小会提高短任务和交互任务的响应速度，但增加切换开销；时间片过大可减少切换，却会逐渐退化为 FCFS，使后到进程等待更久。本实验采用 `MAX_TIME_SLICE = 5`，在教学环境中平衡轮转可见性和切换成本。当前实现是单运行队列、单 Hart 模型，不具备多核负载均衡、每 CPU 运行队列和跨核同步能力。
+
+### 4.8 拓展思考：优先级 RR 与多核支持
+
+若让 AI 生成支持优先级的 RR，Prompt 需要进一步规定：优先级范围与默认值、同优先级内仍按 FIFO 轮转、跨优先级的选取规则、优先级变化时的重新排队、老化机制以防低优先级饥饿，以及队列计数和时间片不变量。可采用“每个优先级一条 RR 队列”，或采用加权时间片；测试应同时覆盖同优先级公平性、不同优先级比例、动态调优先级和饥饿边界。
+
+当前实现不支持多核调度。若扩展到 SMP，Prompt 还需明确每 Hart 运行队列或全局运行队列的选择、队列锁和锁顺序、CPU 亲和性、负载均衡、跨核唤醒与 IPI、远程 `need_resched`、迁移时的 PCB 归属，以及时钟并发下 `proc_num`/队列节点的一致性。仅在现有函数外加锁并不足够，还要处理同一进程不能同时出现在两个 CPU 的运行队列中这一核心不变量。
 
 ## 5. 功能模块三：Stride Scheduling
 
@@ -386,7 +392,7 @@ init check memory pass.
 
 当前阶段未实现任何 Challenge。
 
-## 7. 构建与测试记录
+## 7. 构建与测试记录（分阶段历史）
 
 框架整合后实际执行：
 
@@ -412,11 +418,11 @@ GNU Make 4.3
 undefined reference to `default_sched_class'
 ```
 
-该符号应由尚未完成的 RR 练习在 `default_sched.c` 中定义。因此当前失败是正式练习占位造成的预期边界，不是框架路径、头文件或构建规则错误。由于没有生成内核镜像，本阶段不能执行真实 QEMU 启动。
+该符号应由当时尚未完成的 RR 练习在 `default_sched.c` 中定义。因此该阶段失败是正式练习占位造成的预期边界，不是框架路径、头文件或构建规则错误；框架整合阶段也因此没有执行真实 QEMU 启动。
 
 随后执行官方 `make grade`，注入脚本输出 `lab6 injection complete`，`priority` 构建失败。直接在评分临时副本中展开构建后，真实缺失符号为 `default_sched_class` 和 `stride_sched_class`，分别对应 RR 与 Stride 两个未实现模块。没有通过填写假实现绕过。
 
-官方评分脚本在练习完成后总分为 60 分：RR 结构测试 10 分、Stride 结构测试 10 分、`priority` 行为 30 分、基础内核输出 10 分。当前阶段未取得分数，也未声称通过。
+官方评分脚本在练习完成后总分为 60 分：RR 结构测试 10 分、Stride 结构测试 10 分、`priority` 行为 30 分、基础内核输出 10 分。框架整合阶段没有取得分数；三个模块完成后的最终满分记录见后文。
 
 ### 7.1 模块一阶段验证
 
@@ -440,10 +446,78 @@ sched.c:49: undefined reference to `default_sched_class'
 
 这与框架整合阶段的结果一致，缺失符号属于尚未完成的模块二 RR 调度类。本阶段没有添加伪符号，也没有修改官方测试来绕过链接错误，因此尚不能运行 QEMU 或声称模块一完成了运行时验证。
 
+### 7.2 最终综合回归
+
+2026-12-14 在 `lab6` 分支的 `82ed4bb1246e6308152f64a37ab7672824c917cc` 上重新执行：
+
+```bash
+cd /home/fall/oslab/OS
+git diff --check
+cd code
+make clean
+make -j2
+make grade
+```
+
+非登录 shell 首次尝试因没有加载用户环境中的交叉工具链路径而报告 `riscv64-unknown-elf-gcc: not found`，这不是源码错误。改用与日常实验一致的 WSL 登录环境后，实际使用 `/home/fall/riscv-elf-toolchains/bin/riscv64-unknown-elf-gcc` 和 `/home/fall/opt/qemu-4.1.1/bin/qemu-system-riscv64`，干净构建成功；除 `user/testbss.c` 故意越界用例的既有静态警告外无新增警告。官方评分结果为：
+
+```text
+lab6 injection complete
+priority:                (3.1s)
+  -check result:                               -RR Scheduler:                             OK
+  -Stride Scheduler:                         OK
+OK
+  -check output:                             OK
+Total Score: 60/60
+```
+
+随后重新运行 `/tmp/lab6-stride-codex-20261214` 隔离副本。该副本中的 `default_sched_stride.c` 与正式源码逐字一致，输出再次为：
+
+```text
+sched class: stride_scheduler
+Stride deterministic counts: 1000 2000 3000 4000 5000
+Stride extra tests: PASS
+all user-mode processes have quit.
+init check memory pass.
+```
+
+专项测试之后的 `idleproc or initproc cannot exit` panic 是当前教学框架在 `initproc` 返回后的既定保护行为，发生在测试通过和内存回收检查之后，不代表调度失败。
+
 ## 8. Prompt、AI 协作与问题记录
 
-本实验使用的完整 Prompt 保存在 `prompt.md`。后续每个功能模块将记录 Prompt、实际错误、修复依据和验证结果，不把预期输出写成真实结果。
+本实验使用的 Prompt 1～5 完整保存在 `report/prompt.md`，分别覆盖框架整合、PCB/时钟更新、RR、Stride 和最终综合验收。实际出现并解决的主要问题包括：阶段性缺失调度类导致的预期链接失败、非登录 shell 未加载交叉工具链、以及官方 `priority.c` 需要运行超过 2000 ms 而 `DEBUG_GRADE` 原逻辑在 100 ticks 提前结束测试的冲突。报告始终区分阶段性失败、预期输出和真实运行结果。
 
 ## 9. 操作系统原理联系与未覆盖内容
 
-后续将比较调度策略与调度机制、时间片与响应时间、优先级与公平性、单核关中断与多核运行队列锁，并说明本实验尚未覆盖的 SMP 负载均衡、CPU 亲和性、实时调度和调度延迟统计。
+### 9.1 调度机制与调度策略
+
+`schedule()`、时钟中断、`need_resched` 和 `proc_run()` 构成调度机制：它们回答“何时进入调度、怎样保存并切换上下文”。`sched_class` 的五个函数构成调度策略：它们回答“哪个进程应当运行”。二者通过函数指针解耦，因此 RR 和 Stride 可以共用 Trap、进程生命周期与上下文切换代码。原理课程常把调度算法作为数学策略单独讨论，而本实验展示了策略必须嵌入可维护状态一致性的内核机制。
+
+### 9.2 时间片、响应时间与吞吐量
+
+时钟中断周期性调用 `proc_tick()`，时间片耗尽只设置 `need_resched`，真正切换延后到安全点。较短时间片通常改善交互响应，却增加上下文切换、TLB/缓存扰动和调度开销；较长时间片提高吞吐率，但 RR 会接近 FCFS。本实验固定时间片展示了抢占式调度的基本闭环，没有测量真实硬件上的缓存和分支预测损失。
+
+### 9.3 公平性、优先级与比例份额
+
+RR 的公平性是每个可运行进程轮流获得近似相等的时间片；Stride 的公平性是长期 CPU 份额与权重成比例。两者都不是实时调度：不能保证截止时间，也没有优先级继承。Stride 用累计 pass 把长期比例目标转化为每次选择最小值的问题，但有限运行时间、系统调用和取整会使短期测量偏离理想比例。
+
+### 9.4 关中断与并发保护
+
+当前单 Hart 内核用 `local_intr_save()/restore()` 包围运行队列修改，防止本 CPU 的时钟中断在入队、出队和选择过程中观察到中间状态。它是一种单核临界区保护，不等同于多核自旋锁：关本地中断不能阻止其他 Hart 并发访问共享队列。若扩展到 SMP，还需要锁、内存序、跨核唤醒和远程重调度机制。
+
+### 9.5 进程生命周期与调度状态
+
+`wakeup_proc()` 只把可运行且非当前进程加入队列；`schedule()` 重新入队仍为 `PROC_RUNNABLE` 的当前进程；`do_exit()` 将进程变为 `PROC_ZOMBIE` 后唤醒父进程并调度出去；`do_wait()` 回收僵尸资源。进程状态是生命周期语义，是否位于运行队列是调度器内部状态，两者相关但不能混为一谈。
+
+### 9.6 本实验未覆盖的重要原理
+
+本实验未实现或未定量研究：SMP 每 CPU 运行队列与负载均衡、CPU 亲和性和 NUMA、优先级反转与继承、实时调度（RM/EDF）、I/O 阻塞和交互性启发式、调度延迟与尾延迟统计、能耗感知调度，以及 Linux CFS 的虚拟运行时间和红黑树。FIFO、SJF 与 CFS 也仅列为 Challenge，没有将规划描述成已完成结果。
+
+## 10. 最终综合验收结论
+
+- 三个必做模块均有真实实现，所有 `lab6` 练习标记保留并已将 `YOUR CODE` 替换为学号 `2413995`。
+- RR 的链表、`rq`、`proc_num` 和时间片不变量成立；Stride 的斜堆节点、回绕比较、零优先级和计数恢复均通过源码检查及隔离测试。
+- 默认构建保持 RR；Stride 调度类独立存在，不影响默认策略。Trap 返回、系统调用和 `fork/exit/wait/kill` 生命周期接口仍与调度框架衔接。
+- `DEBUG_GRADE` 的 300-tick 兜底只在评分构建中生效；正常 QEMU 构建不定义该宏。100 ticks 约为 1000 ms，而官方 `priority.c` 要求超过 2000 ms，延后到 300 ticks 是不修改测试前提下的最小兼容处理之一，并已通过 60/60 回归。
+- `grade.sh` 与 `test_lab6.h` 和教师原件字节一致；`test_lab6.c`、`inject.py`、`priority.c` 的差异仅为空白字符，不改变断言、评分规则或运行逻辑。
+- Challenge 未实现；当前代码可作为 Lab 6 必做部分的稳定候选，但本次审查按要求不创建提交、不暂存也不推送。
